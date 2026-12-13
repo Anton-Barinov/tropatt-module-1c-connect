@@ -1,0 +1,53 @@
+{
+    "name": "crm.one-c-connect",
+    "version": "1.0.0",
+    "vendor": "crm",
+    "author": "Anton Barinov",
+    "author_url": "https://github.com/Anton-Barinov",
+    "title": "1С-Коннект",
+    "description": "Внутренняя линия 1С-Коннект: уведомления о задачах и проектах, привязка сотрудников и создание задач из цифрового меню",
+    "core_version": ">=1.0.0",
+    "license": "MIT",
+    "category": "integration",
+    "dependencies": [],
+    "require_permissions": [
+        "settings.manage",
+        "task.manage"
+    ],
+    "events": [
+        "task.created",
+        "task.updated",
+        "task.assignee_changed",
+        "task.status_changed",
+        "comment.added",
+        "project.created",
+        "project.updated",
+        "project.deleted"
+    ],
+    "service_provider": "Module\\Crm\\OneCConnect\\OneCConnectServiceProvider",
+    "migrations": "api/migrations",
+    "api_routes": "api/config/routes.php",
+    "web_routes": "web/config/routes.php",
+    "menu_items": [
+        {
+            "id": "1c-connect",
+            "title": "1С-Коннект",
+            "route": "module-1c-connect",
+            "icon": "comments",
+            "permission": "settings.manage"
+        }
+    ],
+    "assets": {
+        "css_routes": {
+            "module-1c-connect": "web/assets/css/module-1c-connect.css"
+        },
+        "js_routes": {
+            "module-1c-connect": "web/assets/js/module-1c-connect.js"
+        }
+    },
+    "config_defaults": {
+        "profile_id": "cloud_ru",
+        "notifications_enabled": false,
+        "menu_enabled": false
+    }
+}
