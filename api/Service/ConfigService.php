@@ -242,6 +242,31 @@ final class ConfigService
         return $config;
     }
 
+    /** Both the setup wizard and the connection form send a nested pair. */
+    private function normalizeCredentials(array &$input): ?string
+    {
+        if (!array_key_exists('credentials', $input)) {
+            return is_string($input['login'] ?? '') && is_string($input['password'] ?? '')
+                ? null : 'credentials_required';
+        }
+        $pair = $input['credentials'];
+        if (!is_array($pair) || array_diff(array_keys($pair), ['login', 'password']) !== []
+            || !is_string($pair['login'] ?? null) || !is_string($pair['password'] ?? null)) {
+            return 'credentials_required';
+        }
+        $login = trim($pair['login']);
+        $password = $pair['password'];
+        if ($login === '' || $password === '') {
+            return 'credentials_required';
+        }
+        if (str_contains($password, '*') || strlen($password) < 4 || strlen($password) > 512) {
+            return 'invalid_password';
+        }
+        $input['login'] = $login;
+        $input['password'] = $password;
+        return null;
+    }
+
     /**
      * Save the connection. Unknown fields are rejected; a password is never
      * echoed back and a missing password never erases the stored pair.
@@ -250,6 +275,10 @@ final class ConfigService
      */
     public function save(int $organizationId, int $actorId, array $input, int $expectedRevision, string $target = 'current'): array
     {
+        $error = $this->normalizeCredentials($input);
+        if ($error !== null) {
+            return ['ok' => false, 'error' => $error];
+        }
         $profileId = trim((string)($input['profile_id'] ?? ''));
         $customProfile = null;
         if ($profileId === 'custom') {
@@ -510,6 +539,10 @@ final class ConfigService
      */
     public function discover(int $organizationId, array $input): array
     {
+        $error = $this->normalizeCredentials($input);
+        if ($error !== null) {
+            return ['ok' => false, 'error' => $error];
+        }
         $profileId = trim((string)($input['profile_id'] ?? ''));
         if ($profileId === 'custom') {
             $customRaw = $input['custom_profile'] ?? null;
@@ -532,7 +565,15 @@ final class ConfigService
         $login = $loginInput !== '' ? $loginInput : trim((string)($row['login'] ?? ''));
         $password = (string)($input['password'] ?? '');
         if ($password === '') {
-            $password = (string)($row !== null ? $this->credentials->getSecret(self::MODULE, $organizationId, self::PASSWORD_KEY) : '');
+            // Never probe another account or server using the saved password.
+            if ($row === null || $login !== (string)$row['login']
+                || $this->profileFingerprint($row) !== $this->profileFingerprint([
+                    'profile_id' => $profileId,
+                    'custom_profile' => $profileId === 'custom' ? $profile : null,
+                ])) {
+                return ['ok' => false, 'error' => 'credentials_required'];
+            }
+            $password = (string)$this->credentials->getSecret(self::MODULE, $organizationId, self::PASSWORD_KEY);
         }
         if ($login === '' || $password === '') {
             return ['ok' => false, 'error' => 'credentials_required'];

@@ -177,19 +177,6 @@ final class OneCConnectApiController extends BaseController
             if ($unknown !== []) {
                 return $this->error('VALIDATION_ERROR', $this->t('common/messages.validation_error'), 422, ['config' => [$this->mt('unexpected_fields', 'Переданы неизвестные параметры.')]]);
             }
-            if (array_key_exists('credentials', $input)) {
-                $credentials = $input['credentials'];
-                if (!is_array($credentials) || array_diff(array_keys($credentials), ['login', 'password']) !== []) {
-                    return $this->configError('credentials_required');
-                }
-                $credLogin = trim((string)($credentials['login'] ?? ''));
-                $credPassword = (string)($credentials['password'] ?? '');
-                if ($credLogin === '' || $credPassword === '' || str_contains($credPassword, '*')) {
-                    return $this->configError($credLogin === '' || $credPassword === '' ? 'credentials_required' : 'invalid_password');
-                }
-                $input['login'] = $credLogin;
-                $input['password'] = $credPassword;
-            }
             $result = $this->configService()->save(
                 $this->organizationId(),
                 (int)$this->actor()['id'],
