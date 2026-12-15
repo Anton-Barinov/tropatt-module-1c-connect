@@ -176,6 +176,34 @@ final class ConnectApiClient
         return $out;
     }
 
+    /**
+     * Documented GetSubscribers filter (4.2.4.3). Without an email filter the
+     * provider returns the visible subscribers of the line; this is used for
+     * the administrator's user picker. SOAP PartnerWebAPI2 has no subscriber
+     * list, so its specialist directory is used as the selectable directory.
+     *
+     * @return array<int,array<string,mixed>>
+     */
+    public function subscribersByLine(string $lineId): array
+    {
+        if ($this->isSoap()) {
+            $out = [];
+            foreach ($this->specialists() as $row) {
+                $out[] = [
+                    'user_id' => (string)($row['user_id'] ?? ''),
+                    'login' => (string)($row['login'] ?? ''),
+                    'full_name' => (string)($row['name'] ?? ''),
+                    'email' => (string)($row['email'] ?? ''),
+                ];
+            }
+            return $out;
+        }
+        if (!$this->capability('subscribers')) {
+            throw new ConnectApiException('capability_unavailable');
+        }
+        return $this->fetchSubscribers(['line_id' => $lineId]);
+    }
+
     /** Documented GetSubscribers filter (4.2.4.3). */
     public function subscribersByEmail(string $lineId, string $email): array
     {
@@ -202,15 +230,11 @@ final class ConnectApiClient
         if (!$this->capability('subscribers')) {
             throw new ConnectApiException('capability_unavailable');
         }
-        $query = http_build_query([
+        $rows = $this->fetchSubscribers([
             'line_id' => $lineId,
             'email' => $email,
             'is_verified' => 'true',
-        ], '', '&', PHP_QUERY_RFC3986);
-        $response = $this->get('/v1/line/subscribers/?' . $query);
-        $data = $this->decode($response, true);
-        $items = $data['subscribers'] ?? $data['items'] ?? $data;
-        $rows = $this->listOf($items, 'subscriber');
+        ]);
         foreach ($rows as &$row) {
             // The API filter already required is_verified=true; the response
             // payload omits the flag, so keep it for the suggestion gate.
@@ -220,6 +244,15 @@ final class ConnectApiClient
         }
         unset($row);
         return $rows;
+    }
+
+    /** @param array<string,string> $query @return array<int,array<string,mixed>> */
+    private function fetchSubscribers(array $query): array
+    {
+        $response = $this->get('/v1/line/subscribers/?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986));
+        $data = $this->decode($response, true);
+        $items = $data['subscribers'] ?? $data['items'] ?? $data;
+        return $this->listOf($items, 'subscriber');
     }
 
     /** Documented employee lookup (4.2.4.2). */

@@ -584,6 +584,19 @@
   background: var(--crm-primary-soft, #e8f5f2); color: var(--crm-primary, #0f766e);
   font-weight: 700; font-size: .78rem;
 }
+.onec-bind-list-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.onec-bind-list-row .form-select {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .onec-bind-list-row .btn { width: 100%; }
+}
 .onec-bind-sep {
   display: flex; align-items: center; gap: .6rem;
   margin: .55rem 0; color: var(--crm-text-muted, #5b6673); font-size: .78rem;

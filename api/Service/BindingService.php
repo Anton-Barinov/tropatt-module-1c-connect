@@ -155,6 +155,111 @@ final class BindingService
         return ['ok' => true, 'result' => 'match', 'candidate' => $matches[0]];
     }
 
+    /**
+     * Selectable 1C-Connect users of the configured line. Already bound
+     * identifiers, the line itself and the bot specialist are excluded. Only
+     * the fields needed for an informed choice are returned to the browser.
+     *
+     * @return array{ok:bool,result?:string,reason?:string,error?:string,items?:array<int,array<string,string>>,total?:int}
+     */
+    public function candidates(int $organizationId): array
+    {
+        $config = $this->configs->get($organizationId);
+        if ($config === null || empty($config['line_id']) || (string)($config['profile_id'] ?? '') === 'reservation') {
+            return ['ok' => true, 'result' => 'manual_only', 'reason' => 'not_configured', 'items' => [], 'total' => 0];
+        }
+        $profile = \Module\Crm\OneCConnect\Config\ProfileRegistry::fromConfig($config);
+        if ($profile === null) {
+            return ['ok' => true, 'result' => 'manual_only', 'reason' => 'capability_unavailable', 'items' => [], 'total' => 0];
+        }
+        $transportType = (string)($profile['transport'] ?? 'rest');
+        $canList = $transportType === 'soap_partner'
+            ? !empty($profile['capabilities']['employee'])
+            : !empty($profile['capabilities']['subscribers']);
+        if (!$canList) {
+            return ['ok' => true, 'result' => 'manual_only', 'reason' => 'capability_unavailable', 'items' => [], 'total' => 0];
+        }
+        $password = $this->credentials->getSecret(ConfigService::MODULE, $organizationId, ConfigService::PASSWORD_KEY);
+        if ($password === null) {
+            return ['ok' => true, 'result' => 'manual_only', 'reason' => 'credentials_missing', 'items' => [], 'total' => 0];
+        }
+        $client = ConnectApiClient::fromConfig(array_merge($config, ['password' => $password]), $this->transport, new ApiRateLimiter($this->pdo));
+        try {
+            $rows = $client->subscribersByLine((string)$config['line_id']);
+        } catch (ConnectApiException $e) {
+            $this->configs->diagnose($organizationId, 'candidates', $e->reasonCode, 0);
+            $this->journal()->warning('binding.candidates_failed', 'Не удалось получить список пользователей 1С-Коннект', [
+                'reason' => $e->reasonCode,
+            ], $organizationId);
+            if ($e->reasonCode === 'rate_limited') {
+                return ['ok' => false, 'error' => 'rate_limited', 'items' => [], 'total' => 0];
+            }
+            return ['ok' => true, 'result' => 'manual_only', 'reason' => 'lookup_failed', 'items' => [], 'total' => 0];
+        }
+
+        $bound = [];
+        $boundStmt = $this->pdo->prepare('SELECT connect_user_id FROM mod_crm_one_c_connect_user_bindings WHERE organization_id = :org');
+        $boundStmt->execute(['org' => $organizationId]);
+        foreach ($boundStmt->fetchAll(PDO::FETCH_COLUMN) as $boundId) {
+            $boundId = strtolower(trim((string)$boundId));
+            if ($boundId !== '') {
+                $bound[$boundId] = true;
+            }
+        }
+        $blocked = [];
+        foreach ([$config['line_id'] ?? '', $config['bot_author_id'] ?? ''] as $blockedId) {
+            $blockedId = strtolower(trim((string)$blockedId));
+            if ($blockedId !== '') {
+                $blocked[$blockedId] = true;
+            }
+        }
+
+        $items = [];
+        $seen = [];
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $rawId = $row['user_id'] ?? $row['subscriber_id'] ?? $row['subscriber_user_id'] ?? $row['id'] ?? '';
+            $connectId = $this->normalizeConnectId((string)$rawId);
+            if ($connectId === null || isset($seen[$connectId]) || isset($blocked[$connectId]) || isset($bound[$connectId])) {
+                continue;
+            }
+            $displayName = trim((string)($row['full_name'] ?? $row['display_name'] ?? ''));
+            if ($displayName === '') {
+                $parts = array_filter([
+                    trim((string)($row['surname'] ?? '')),
+                    trim((string)($row['name'] ?? '')),
+                    trim((string)($row['patronymic'] ?? '')),
+                ], static fn(string $part): bool => $part !== '');
+                $displayName = implode(' ', $parts);
+            }
+            $login = mb_substr(trim((string)($row['login'] ?? '')), 0, 120);
+            if ($displayName === '') {
+                $displayName = $login;
+            }
+            if ($displayName === '') {
+                $displayName = $connectId;
+            }
+            $items[] = [
+                'connect_user_id' => $connectId,
+                'display_name' => mb_substr($displayName, 0, 200),
+                'login' => $login,
+                'email' => mb_substr(trim((string)($row['email'] ?? '')), 0, 190),
+            ];
+            $seen[$connectId] = true;
+        }
+        usort($items, static function (array $a, array $b): int {
+            return strnatcasecmp($a['display_name'], $b['display_name'])
+                ?: strcmp($a['login'], $b['login'])
+                ?: strcmp($a['connect_user_id'], $b['connect_user_id']);
+        });
+        $this->journal()->debug('binding.candidates', 'Получен список пользователей 1С-Коннект', [
+            'count' => count($items),
+        ], $organizationId);
+        return ['ok' => true, 'result' => 'ok', 'items' => $items, 'total' => count($items)];
+    }
+
     /** @return array{ok:bool,error?:string,binding?:array} */
     public function create(int $organizationId, array $input, ?int $actorId = null, ?string $suggestionRequestId = null): array
     {

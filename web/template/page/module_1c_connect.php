@@ -2,7 +2,7 @@
 <?php $title = $t('module_1c_connect.title', '1С-Коннект'); ?>
 <?php $canManage = (bool)($can_manage ?? false); ?>
 <?php $menuAvailable = (bool)($menu_available ?? false); ?>
-<?php $moduleVersion = (string)($module_version ?? '1.1.1'); ?>
+<?php $moduleVersion = (string)($module_version ?? '1.2.0'); ?>
 <body data-page="module-1c-connect" data-protected="1"><div class="crm-app"><aside class="crm-sidebar"><div class="crm-brand"><span class="crm-brand-mark"></span> TropaTT</div><nav class="nav flex-column crm-nav"></nav></aside>
 <div class="crm-main-wrap"><header class="crm-topbar py-2"><div class="container-fluid"></div></header>
 <main class="crm-content crm-admin-page crm-module-page" id="onecPage" aria-busy="true">
@@ -612,14 +612,27 @@
       <div class="onec-bind-person" id="onecBindEmployee"></div>
       <div id="onecBindLookup">
         <div class="onec-bind-method">
-          <div class="onec-bind-method-head"><span class="onec-bind-method-num">1</span><h3 class="h6 mb-0"><?= htmlspecialchars($t('module_1c_connect.bind_find_title', 'Найти по email'), ENT_QUOTES, 'UTF-8') ?></h3></div>
+          <div class="onec-bind-method-head"><span class="onec-bind-method-num">1</span><h3 class="h6 mb-0"><?= htmlspecialchars($t('module_1c_connect.bind_list_title', 'Выбрать пользователя 1С-Коннект'), ENT_QUOTES, 'UTF-8') ?></h3></div>
+          <p class="small text-muted"><?= htmlspecialchars($t('module_1c_connect.bind_list_hint', 'Список пользователей линии 1С-Коннект загружается автоматически. Выберите нужного — UUID подставится сам. Если его нет в списке, найдите по email или укажите UUID вручную.'), ENT_QUOTES, 'UTF-8') ?></p>
+          <label class="form-label" for="onecBindUserSelect"><?= htmlspecialchars($t('module_1c_connect.bind_list_label', 'Пользователь 1С-Коннект'), ENT_QUOTES, 'UTF-8') ?></label>
+          <div class="onec-bind-list-row">
+            <select class="form-select" id="onecBindUserSelect" aria-label="<?= htmlspecialchars($t('module_1c_connect.bind_list_label', 'Пользователь 1С-Коннект'), ENT_QUOTES, 'UTF-8') ?>">
+              <option value=""><?= htmlspecialchars($t('module_1c_connect.bind_list_loading', 'Загружаю пользователей 1С-Коннект…'), ENT_QUOTES, 'UTF-8') ?></option>
+            </select>
+            <button type="button" class="btn crm-btn-secondary" id="onecBindUsersReload"><?= htmlspecialchars($t('module_1c_connect.bind_list_refresh', 'Обновить список'), ENT_QUOTES, 'UTF-8') ?></button>
+          </div>
+          <div class="onec-bind-candidate" id="onecBindListCandidate" hidden></div>
+        </div>
+        <div class="onec-bind-sep"><span><?= htmlspecialchars($t('module_1c_connect.bind_or', 'или'), ENT_QUOTES, 'UTF-8') ?></span></div>
+        <div class="onec-bind-method">
+          <div class="onec-bind-method-head"><span class="onec-bind-method-num">2</span><h3 class="h6 mb-0"><?= htmlspecialchars($t('module_1c_connect.bind_find_title', 'Найти по email'), ENT_QUOTES, 'UTF-8') ?></h3></div>
           <p class="small text-muted"><?= htmlspecialchars($t('module_1c_connect.bind_find_hint', 'Используем email из профиля CRM. Если адрес не указан или не подтверждён в 1С-Коннект, укажите UUID вручную.'), ENT_QUOTES, 'UTF-8') ?></p>
           <button type="button" class="btn crm-btn-secondary" id="onecBindSuggest"><?= htmlspecialchars($t('module_1c_connect.bind_find_button', 'Найти сотрудника по email'), ENT_QUOTES, 'UTF-8') ?></button>
           <div class="onec-bind-candidate" id="onecBindCandidate" hidden></div>
         </div>
         <div class="onec-bind-sep"><span><?= htmlspecialchars($t('module_1c_connect.bind_or', 'или'), ENT_QUOTES, 'UTF-8') ?></span></div>
         <div class="onec-bind-method">
-          <div class="onec-bind-method-head"><span class="onec-bind-method-num">2</span><h3 class="h6 mb-0"><?= htmlspecialchars($t('module_1c_connect.bind_manual_title', 'Указать UUID вручную'), ENT_QUOTES, 'UTF-8') ?></h3></div>
+          <div class="onec-bind-method-head"><span class="onec-bind-method-num">3</span><h3 class="h6 mb-0"><?= htmlspecialchars($t('module_1c_connect.bind_manual_title', 'Указать UUID вручную'), ENT_QUOTES, 'UTF-8') ?></h3></div>
           <label class="form-label" for="onecBindUuid"><?= htmlspecialchars($t('module_1c_connect.bind_uuid_label', 'UUID пользователя 1С-Коннект'), ENT_QUOTES, 'UTF-8') ?></label>
           <input class="form-control onec-mono" id="onecBindUuid" maxlength="64" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" spellcheck="false">
           <div class="form-text"><?= htmlspecialchars($t('module_1c_connect.bind_uuid_hint', 'Это UUID сотрудника в 1С-Коннект, а не специалиста-бота линии. Его можно скопировать из карточки пользователя в 1С-Коннект или уточнить у администратора 1С-Коннект.'), ENT_QUOTES, 'UTF-8') ?></div>

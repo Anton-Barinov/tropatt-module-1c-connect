@@ -484,6 +484,26 @@ final class OneCConnectApiController extends BaseController
         });
     }
 
+    public function bindingCandidates(): JsonResponse
+    {
+        if (($guard = $this->guard()) !== null) {
+            return $guard;
+        }
+        if (!$this->canManage()) {
+            return $this->error('FORBIDDEN', $this->t('common/messages.forbidden'), 403);
+        }
+        $result = $this->bindingService()->candidates($this->organizationId());
+        if (empty($result['ok'])) {
+            return $this->bindingError((string)($result['error'] ?? 'lookup_failed'));
+        }
+        return $this->success('ONEC_BINDING_CANDIDATES', $this->t('common/messages.ok'), [
+            'result' => (string)($result['result'] ?? 'manual_only'),
+            'reason' => isset($result['reason']) ? (string)$result['reason'] : null,
+            'items' => array_values((array)($result['items'] ?? [])),
+            'total' => (int)($result['total'] ?? 0),
+        ]);
+    }
+
     public function suggestBinding(): JsonResponse
     {
         if (($guard = $this->guard()) !== null) {

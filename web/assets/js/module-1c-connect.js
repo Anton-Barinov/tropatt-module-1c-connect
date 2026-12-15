@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.1.1' };
+  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.0' };
   var BASE = '_module/crm.one-c-connect/';
   var state = {
     config: null,
@@ -1272,8 +1272,11 @@
       ]));
     });
   }
-  function renderBindCandidate(candidate) {
-    var box = byId('onecBindCandidate');
+  function renderBindCandidate(candidate, boxId, confirmId, titleKey) {
+    boxId = boxId || 'onecBindCandidate';
+    confirmId = confirmId || 'onecBindCandidateConfirm';
+    titleKey = titleKey || 'bind_candidate_title';
+    var box = byId(boxId);
     if (!box) return;
     clear(box);
     if (!candidate || !candidate.connect_user_id) {
@@ -1281,13 +1284,95 @@
       return;
     }
     box.hidden = false;
-    box.appendChild(el('div', { className: 'fw-semibold', text: t('bind_candidate_title', 'Найдено совпадение в 1С-Коннект:') }));
+    box.appendChild(el('div', { className: 'fw-semibold', text: t(titleKey, titleKey === 'bind_list_selected_title' ? 'Выбран пользователь 1С-Коннект:' : 'Найдено совпадение в 1С-Коннект:') }));
     box.appendChild(el('div', { text: t('bind_candidate_name', 'Имя: {name}', { name: candidate.display_name || candidate.login || candidate.connect_user_id }) }));
     if (candidate.login) box.appendChild(el('div', { text: t('bind_candidate_login', 'Логин: {login}', { login: candidate.login }) }));
+    if (candidate.email) box.appendChild(el('div', { text: t('bind_candidate_email', 'Email: {email}', { email: candidate.email }) }));
     box.appendChild(el('div', { className: 'onec-mono', text: t('bind_candidate_uuid', 'UUID: {uuid}', { uuid: candidate.connect_user_id }) }));
-    var confirm = el('button', { type: 'button', className: 'btn btn-sm crm-btn-primary', id: 'onecBindCandidateConfirm', text: t('bind_check_button', 'Проверить и привязать') });
+    var confirm = el('button', { type: 'button', className: 'btn btn-sm crm-btn-primary', id: confirmId, text: t('bind_check_button', 'Проверить и привязать') });
     confirm.addEventListener('click', function () { submitBind(candidate.connect_user_id, candidate, confirm); });
     box.appendChild(el('div', { className: 'onec-actions' }, [confirm]));
+  }
+  function setBindSelectMessage(message) {
+    var select = byId('onecBindUserSelect');
+    if (!select) return;
+    clear(select);
+    select.appendChild(el('option', { value: '', text: message || '' }));
+    select.disabled = true;
+  }
+  function loadBindCandidates() {
+    var dialog = state.bindDialog;
+    if (!dialog || !meta.canManage || dialog.candidatesLoading) return;
+    dialog.candidatesLoading = true;
+    dialog.candidates = [];
+    var reload = byId('onecBindUsersReload');
+    if (reload) reload.disabled = true;
+    setBindSelectMessage(t('bind_list_loading', 'Загружаю пользователей 1С-Коннект…'));
+    renderBindCandidate(null, 'onecBindListCandidate', 'onecBindListConfirm', 'bind_list_selected_title');
+    api('bindings/candidates', { method: 'GET' })
+      .then(function (response) {
+        if (state.bindDialog !== dialog) return;
+        var data = response.data || {};
+        var items = Array.isArray(data.items) ? data.items : [];
+        dialog.candidates = items;
+        var select = byId('onecBindUserSelect');
+        if (!select) return;
+        if (data.result !== 'ok') {
+          setBindSelectMessage(t('bind_list_unavailable', 'Список пользователей недоступен для этого подключения. Укажите UUID вручную.'));
+          return;
+        }
+        if (!items.length) {
+          setBindSelectMessage(t('bind_list_empty', 'В линии 1С-Коннект нет доступных пользователей для привязки. Укажите UUID вручную.'));
+          return;
+        }
+        clear(select);
+        select.appendChild(el('option', { value: '', text: t('bind_list_placeholder', 'Выберите пользователя из списка') }));
+        items.forEach(function (item) {
+          var label = item.display_name || item.login || item.connect_user_id;
+          var extra = [];
+          if (item.login && item.login !== label) extra.push(item.login);
+          if (item.email) extra.push(item.email);
+          if (extra.length) label += ' — ' + extra.join(' · ');
+          select.appendChild(el('option', { value: item.connect_user_id, text: label }));
+        });
+        select.disabled = false;
+      })
+      .catch(function () {
+        if (state.bindDialog !== dialog) return;
+        dialog.candidates = [];
+        setBindSelectMessage(t('bind_list_unavailable', 'Список пользователей недоступен для этого подключения. Укажите UUID вручную.'));
+      })
+      .finally(function () {
+        if (state.bindDialog === dialog) {
+          dialog.candidatesLoading = false;
+          var reloadNow = byId('onecBindUsersReload');
+          if (reloadNow) reloadNow.disabled = !meta.canManage;
+        }
+      });
+  }
+  function bindListChanged() {
+    var dialog = state.bindDialog;
+    if (!dialog) return;
+    var select = byId('onecBindUserSelect');
+    var value = select ? String(select.value || '') : '';
+    var uuid = byId('onecBindUuid');
+    if (uuid) uuid.value = '';
+    dialog.suggestionCandidateId = '';
+    dialog.suggestionRequestId = '';
+    if (!value) {
+      dialog.candidate = null;
+      renderBindCandidate(null, 'onecBindListCandidate', 'onecBindListConfirm', 'bind_list_selected_title');
+      return;
+    }
+    var candidate = null;
+    (dialog.candidates || []).forEach(function (item) {
+      if (String(item.connect_user_id || '') === value) candidate = item;
+    });
+    if (!candidate) return;
+    dialog.candidate = candidate;
+    renderBindCandidate(null);
+    renderBindCandidate(candidate, 'onecBindListCandidate', 'onecBindListConfirm', 'bind_list_selected_title');
+    bindNote(t('bind_candidate_ready', 'Совпадение найдено. Сверьте данные и нажмите «Проверить и привязать».'), 'ok');
   }
   function showBindLookup(show) {
     var lookup = byId('onecBindLookup');
@@ -1303,11 +1388,14 @@
     state.bindDialog = {
       item: item, binding: item.binding || null, candidate: candidate || null,
       suggestionCandidateId: candidate ? String(candidate.connect_user_id || '') : '',
-      suggestionRequestId: candidate ? String(candidate.suggestion_request_id || '') : ''
+      suggestionRequestId: candidate ? String(candidate.suggestion_request_id || '') : '',
+      candidates: [], candidatesLoading: false
     };
     renderBindEmployee();
     bindNote('');
     renderBindCandidate(null);
+    renderBindCandidate(null, 'onecBindListCandidate', 'onecBindListConfirm', 'bind_list_selected_title');
+    setBindSelectMessage(t('bind_list_loading', 'Загружаю пользователей 1С-Коннект…'));
     var uuidInput = byId('onecBindUuid');
     if (uuidInput) uuidInput.value = '';
     showBindLookup(true);
@@ -1341,6 +1429,8 @@
     }
     dialog.hidden = false;
     document.body.classList.add('onec-modal-open');
+    var lookup = byId('onecBindLookup');
+    if (lookup && !lookup.hidden) loadBindCandidates();
     var focusTarget = candidate && candidate.connect_user_id ? byId('onecBindCandidateConfirm') : (binding && binding.verified_at ? byId('onecBindActivate') : byId('onecBindSuggest'));
     if (focusTarget && typeof focusTarget.focus === 'function') setTimeout(function () { focusTarget.focus(); }, 30);
   }
@@ -1360,7 +1450,13 @@
     if (!dialog || !dialog.item) return;
     var button = byId('onecBindSuggest');
     if (button) button.disabled = true;
+    dialog.candidate = null;
+    dialog.suggestionCandidateId = '';
+    dialog.suggestionRequestId = '';
+    var listSelect = byId('onecBindUserSelect');
+    if (listSelect) listSelect.value = '';
     renderBindCandidate(null);
+    renderBindCandidate(null, 'onecBindListCandidate', 'onecBindListConfirm', 'bind_list_selected_title');
     bindNote(t('bind_looking', 'Ищу пользователя 1С-Коннект по email…'), '');
     api('bindings/suggest', { method: 'POST', body: { user_public_id: dialog.item.user_public_id, revision: state.config ? state.config.revision : 0, request_id: uuid() } })
       .then(function (response) {
@@ -1504,7 +1600,11 @@
   function bindRetry() {
     var dialog = state.bindDialog;
     if (!dialog) return;
+    dialog.candidate = null;
+    dialog.suggestionCandidateId = '';
+    dialog.suggestionRequestId = '';
     renderBindCandidate(null);
+    renderBindCandidate(null, 'onecBindListCandidate', 'onecBindListConfirm', 'bind_list_selected_title');
     showBindLookup(true);
     var act = byId('onecBindActivate'); if (act) act.hidden = true;
     var done = byId('onecBindDone'); if (done) done.hidden = true;
@@ -1513,6 +1613,7 @@
     bindNote(dialog.binding && dialog.binding.public_id
       ? t('bind_replace_hint', 'Текущая приостановленная привязка будет заменена на новую пару после проверки.')
       : '', '');
+    loadBindCandidates();
   }
 
   function selectedUnboundEmployees() {
@@ -3363,6 +3464,8 @@
     if (byId('onecBindCancel')) byId('onecBindCancel').addEventListener('click', closeBindDialog);
     if (byId('onecBindDone')) byId('onecBindDone').addEventListener('click', closeBindDialog);
     if (byId('onecBindSuggest')) byId('onecBindSuggest').addEventListener('click', bindSuggest);
+    if (byId('onecBindUserSelect')) byId('onecBindUserSelect').addEventListener('change', bindListChanged);
+    if (byId('onecBindUsersReload')) byId('onecBindUsersReload').addEventListener('click', function () { loadBindCandidates(); });
     if (byId('onecBindManualSubmit')) byId('onecBindManualSubmit').addEventListener('click', bindManualSubmit);
     if (byId('onecBindUuid')) byId('onecBindUuid').addEventListener('keydown', function (event) {
       if (event.key === 'Enter') { event.preventDefault(); bindManualSubmit(); }
