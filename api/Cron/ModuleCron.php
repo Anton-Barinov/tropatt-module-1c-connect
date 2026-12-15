@@ -56,7 +56,23 @@ final class ModuleCron
         $processed = 0;
         $sent = 0;
         $errors = 0;
-        foreach (array_keys($orgs) as $orgId) {
+        $orgIds = array_values(array_map('intval', array_keys($orgs)));
+        sort($orgIds);
+        $cursor = self::readCursor($pdo);
+        $ordered = [];
+        foreach ($orgIds as $orgId) {
+            if ($orgId > $cursor) {
+                $ordered[] = $orgId;
+            }
+        }
+        foreach ($orgIds as $orgId) {
+            if ($orgId <= $cursor) {
+                $ordered[] = $orgId;
+            }
+        }
+        $lastOrg = $cursor;
+        foreach ($ordered as $orgId) {
+            $lastOrg = $orgId;
             try {
                 $config = $configs->get($orgId);
                 if ($config === null) {
@@ -73,9 +89,22 @@ final class ModuleCron
                         new ActorFactory($pdo, $container->get('service.authz')),
                         $credentials
                     );
-                    $result = $service->run($orgId, 20);
-                    $processed += (int)($result['delivery']['processed'] ?? 0);
-                    $sent += (int)($result['delivery']['sent'] ?? 0);
+                    // A bounded number of batches per workspace. The round-robin
+                    // cursor above guarantees a large queue cannot starve the rest.
+                    $orgStart = microtime(true);
+                    $orgProcessed = 0;
+                    do {
+                        $result = $service->run($orgId, 20);
+                        $batchProcessed = (int)($result['delivery']['processed'] ?? 0);
+                        $processed += $batchProcessed;
+                        $sent += (int)($result['delivery']['sent'] ?? 0);
+                        $orgProcessed += $batchProcessed;
+                        if ($batchProcessed <= 0) {
+                            break;
+                        }
+                    } while ($orgProcessed < 100
+                        && $processed < 200
+                        && (microtime(true) - $orgStart) < 15.0);
                 }
                 $configs->diagnose($orgId, 'cron', 'ok', 0);
                 self::expireVerification($orgId, $menus, $configs);
@@ -89,9 +118,12 @@ final class ModuleCron
                     'exception' => get_class($e),
                 ], $orgId);
             }
-            if ($processed >= 100) {
+            if ($processed >= 200) {
                 break;
             }
+        }
+        if ($ordered !== []) {
+            self::writeCursor($pdo, $lastOrg);
         }
         self::cleanupTempFiles();
         ModuleLogService::shared()->prune();
@@ -123,6 +155,38 @@ final class ModuleCron
                     'org' => $orgId,
                     'cutoff' => gmdate('Y-m-d H:i:s', time() - 86400),
                 ]);
+        } catch (\Throwable) {
+        }
+    }
+
+    private static function readCursor(\PDO $pdo): int
+    {
+        try {
+            $stmt = $pdo->prepare("SELECT value FROM mod_crm_one_c_connect_runtime_state WHERE state_key = 'cron.cursor_org_id' LIMIT 1");
+            $stmt->execute();
+            $value = $stmt->fetchColumn();
+            return is_numeric($value) ? max(0, (int)$value) : 0;
+        } catch (\Throwable) {
+            return 0;
+        }
+    }
+
+    private static function writeCursor(\PDO $pdo, int $organizationId): void
+    {
+        try {
+            $driver = (string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+            $now = gmdate('Y-m-d H:i:s');
+            if ($driver === 'mysql') {
+                $pdo->prepare("INSERT INTO mod_crm_one_c_connect_runtime_state (state_key, value, updated_at)
+                    VALUES ('cron.cursor_org_id', :value, :now)
+                    ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)")
+                    ->execute(['value' => (string)max(0, $organizationId), 'now' => $now]);
+            } else {
+                $pdo->prepare("INSERT INTO mod_crm_one_c_connect_runtime_state (state_key, value, updated_at)
+                    VALUES ('cron.cursor_org_id', :value, :now)
+                    ON CONFLICT(state_key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+                    ->execute(['value' => (string)max(0, $organizationId), 'now' => $now]);
+            }
         } catch (\Throwable) {
         }
     }

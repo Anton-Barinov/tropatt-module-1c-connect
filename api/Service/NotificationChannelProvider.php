@@ -7,6 +7,7 @@ use Api\System\Library\Module\NotificationChannelProviderInterface;
 use Module\Crm\OneCConnect\Repository\BindingRepository;
 use Module\Crm\OneCConnect\Repository\ConfigRepository;
 use Module\Crm\OneCConnect\Repository\OutboxRepository;
+use Module\Crm\OneCConnect\Repository\PolicyTransitionsRepository;
 use Module\Crm\OneCConnect\Repository\PreferencesRepository;
 use PDO;
 
@@ -87,8 +88,17 @@ final class NotificationChannelProvider implements NotificationChannelProviderIn
             $clean[] = ['category' => $category, 'enabled' => $row['enabled']];
         }
         $repository = new PreferencesRepository($pdo);
+        $before = $repository->get($organizationId, $userId);
         if (!$repository->save($organizationId, $userId, $clean, $revision)) {
             return 'REVISION_CONFLICT';
+        }
+        $transitions = new PolicyTransitionsRepository($pdo);
+        foreach ($clean as $row) {
+            $category = $row['category'];
+            $oldValue = (bool)($before[$category] ?? true);
+            if ($oldValue !== $row['enabled']) {
+                $transitions->recordPreferenceChange($organizationId, $userId, $category, $oldValue, $row['enabled']);
+            }
         }
         $outbox = new OutboxRepository($pdo);
         foreach ($clean as $row) {

@@ -11,6 +11,7 @@ use Module\Crm\OneCConnect\Repository\BindingRepository;
 use Module\Crm\OneCConnect\Repository\ConfigRepository;
 use Module\Crm\OneCConnect\Repository\OutboxRepository;
 use Module\Crm\OneCConnect\Repository\PreferencesRepository;
+use Module\Crm\OneCConnect\Repository\PolicyTransitionsRepository;
 use PDO;
 
 /**
@@ -40,6 +41,13 @@ final class DeliveryService
     private function journal(): ModuleLogService
     {
         return $this->log ?? ModuleLogService::shared();
+    }
+
+    private ?PolicyTransitionsRepository $transitions = null;
+
+    private function policyTransitions(): PolicyTransitionsRepository
+    {
+        return $this->transitions ??= new PolicyTransitionsRepository($this->pdo);
     }
 
     public function transferFacts(int $organizationId, int $limit = 20): array
@@ -103,6 +111,7 @@ final class DeliveryService
 
     private function transferTaskFact(int $organizationId, array $config, array $settings, array $fact, array $changed): void
     {
+        $settings = $this->settingsAtEvent($organizationId, (string)($fact['occurred_at'] ?? ''), $settings);
         $taskPublicId = (string)$fact['entity_public_id'];
         $kind = (string)$fact['kind'];
         $actorId = (int)($fact['actor_id'] ?? 0);
@@ -132,8 +141,9 @@ final class DeliveryService
                 'event_ref' => (string)$fact['action_key'],
                 'kind' => 'create',
                 'assignment_version' => (int)($fact['assignment_version'] ?? 0),
+                'actor_id' => $actorId,
                 'new_assignee_id' => $newAssignee,
-                'format_hash' => ConfigService::formatHash((array)($settings['format'] ?? [])),
+                'format_hash' => ((string)($settings['format_hash'] ?? ConfigService::formatHash((array)($settings['format'] ?? [])))),
                 'occurred_at' => (string)($fact['occurred_at'] ?? ''),
             ], $organizationId, $config);
             return;
@@ -158,8 +168,9 @@ final class DeliveryService
                 'event_ref' => (string)$fact['action_key'],
                 'kind' => 'comment',
                 'assignment_version' => (int)($fact['assignment_version'] ?? 0),
+                'actor_id' => $authorId,
                 'new_assignee_id' => $newAssignee,
-                'format_hash' => ConfigService::formatHash((array)($settings['format'] ?? [])),
+                'format_hash' => ((string)($settings['format_hash'] ?? ConfigService::formatHash((array)($settings['format'] ?? [])))),
                 'occurred_at' => (string)($fact['occurred_at'] ?? ''),
             ], $organizationId, $config);
             return;
@@ -201,7 +212,7 @@ final class DeliveryService
         }
         $deliverToCurrent = $newAssignee > 0 && $currentReasons !== [];
 
-        $formatHash = ConfigService::formatHash((array)($settings['format'] ?? []));
+        $formatHash = ((string)($settings['format_hash'] ?? ConfigService::formatHash((array)($settings['format'] ?? []))));
         if ($deliverToCurrent) {
             $this->enqueue('tasks', $newAssignee, 'current', $currentReasons, [
                 'entity_type' => 'task',
@@ -214,6 +225,7 @@ final class DeliveryService
                     array_values(array_intersect($fieldReasons, $allowedFields))
                 ),
                 'assignment_version' => (int)($fact['assignment_version'] ?? 0),
+                'actor_id' => $actorId,
                 'new_assignee_id' => $newAssignee,
                 'field_reasons' => $fieldReasons,
                 'format_hash' => $formatHash,
@@ -234,6 +246,7 @@ final class DeliveryService
                 'old_assignee_id' => $oldAssignee,
                 'new_assignee_id' => $newAssignee,
                 'assignment_version' => (int)($fact['assignment_version'] ?? 0),
+                'actor_id' => $actorId,
                 'format_hash' => $formatHash,
                 'event_label' => 'Вы больше не исполнитель',
                 'occurred_at' => (string)($fact['occurred_at'] ?? ''),
@@ -255,8 +268,14 @@ final class DeliveryService
 
     private function transferProjectFact(int $organizationId, array $config, array $settings, array $fact, array $changed): void
     {
+        $settings = $this->settingsAtEvent($organizationId, (string)($fact['occurred_at'] ?? ''), $settings);
         $projectSettings = (array)($settings['projects'] ?? []);
         if (empty($projectSettings['enabled'])) {
+            return;
+        }
+        $projectPublicId = (string)$fact['entity_public_id'];
+        $project = $this->loadProject($organizationId, $projectPublicId);
+        if ($project === null) {
             return;
         }
         $allowedEvents = (array)($projectSettings['events'] ?? []);
@@ -271,6 +290,8 @@ final class DeliveryService
                 }
             }
         }
+        $snapshot = $this->projectRoleSnapshot($organizationId, $projectPublicId, $fact);
+        $snapshotStatus = (string)($snapshot['status_code'] ?? '');
         if ($kind === 'create') {
             $reasons = ['create'];
         } elseif ($kind === 'archive') {
@@ -286,7 +307,9 @@ final class DeliveryService
                 }
             }
             if ($statusChanged) {
-                $statusCode = $this->projectStatusCode($organizationId, (string)$fact['entity_public_id']);
+                $statusCode = $snapshotStatus !== ''
+                    ? $snapshotStatus
+                    : $this->projectStatusCode($organizationId, $projectPublicId);
                 $completed = $statusCode !== null
                     && TaskStatusSemantics::isSuccessfulCompletion($this->pdo, $statusCode);
                 if ($completed) {
@@ -299,43 +322,24 @@ final class DeliveryService
             }
             $reasons = array_values(array_unique($reasons));
         }
-        if ($reasons === []) {
-            return;
+        // A stale status-based reason is removed when the project status changed again
+        // after the event (for example completion followed by re-opening).
+        $currentStatus = (string)($project['status_code'] ?? '');
+        if ($snapshotStatus !== '' && $snapshotStatus !== $currentStatus) {
+            $reasons = array_values(array_diff($reasons, ['complete', 'status']));
         }
-        $project = $this->loadProject($organizationId, (string)$fact['entity_public_id']);
-        if ($project === null) {
+        if ($reasons === []) {
             return;
         }
         $actorId = (int)($fact['actor_id'] ?? 0);
         $recipients = (array)($projectSettings['recipients'] ?? []);
-        $roleMap = [
-            'manager' => (int)($project['manager_user_id'] ?? 0),
-            'creator' => (int)($project['created_by_user_id'] ?? 0),
-        ];
-        if (!empty($project['team_public_id'])) {
-            $team = $this->loadTeam($organizationId, (string)$project['team_public_id']);
-            if ($team !== null) {
-                $roleMap['team_manager'] = (int)($team['manager_user_id'] ?? 0);
-                $memberIds = json_decode((string)($team['member_user_ids'] ?? ''), true);
-                $roleMap['members'] = is_array($memberIds) ? array_map('intval', $memberIds) : [];
-            }
-        }
+        $roleEntries = is_array($snapshot['roles'] ?? null) ? (array)$snapshot['roles'] : [];
         $membersAddedOnly = !empty($projectSettings['members_added_only']);
         $byGroup = [
             'create' => array_values(array_intersect($reasons, ['create'])),
             'complete' => array_values(array_intersect($reasons, ['complete'])),
             'archive' => array_values(array_intersect($reasons, ['archive'])),
             'update' => array_values(array_diff($reasons, ['create', 'complete', 'archive'])),
-        ];
-        $eventLabels = [
-            'archive' => 'Проект в архиве',
-            'create' => 'Проект создан',
-            'complete' => 'Проект завершён',
-            'status' => 'Изменён статус проекта',
-            'manager' => 'Изменён руководитель проекта',
-            'team' => 'Изменена команда проекта',
-            'members' => 'Изменён состав команды',
-            'dates' => 'Изменены сроки проекта',
         ];
         $merged = [];
         foreach ($byGroup as $group => $groupReasons) {
@@ -344,9 +348,16 @@ final class DeliveryService
             }
             $roles = (array)($recipients[$group] ?? []);
             foreach ($roles as $role) {
-                $ids = array_values(array_unique((array)($roleMap[$role] ?? [])));
-                foreach ($ids as $userId) {
-                    $userId = (int)$userId;
+                $role = (string)$role;
+                if (!in_array($role, ['manager', 'creator', 'team_manager', 'members'], true)) {
+                    continue;
+                }
+                foreach ((array)($roleEntries[$role] ?? []) as $entry) {
+                    if (!is_array($entry)) {
+                        continue;
+                    }
+                    $userId = (int)($entry['user_id'] ?? 0);
+                    $version = max(0, (int)($entry['version'] ?? 0));
                     if ($userId <= 0) {
                         continue;
                     }
@@ -354,43 +365,55 @@ final class DeliveryService
                         continue;
                     }
                     $entryReasons = $groupReasons;
-                    if ($role === 'members' && $membersAddedOnly && in_array('members', $entryReasons, true)) {
-                        $isAdded = in_array($userId, $addedMemberIds, true);
-                        if (!$isAdded) {
-                            $entryReasons = array_values(array_diff($entryReasons, ['members']));
-                        }
+                    if ($membersAddedOnly && in_array('members', $entryReasons, true)
+                        && !in_array($userId, $addedMemberIds, true)) {
+                        $entryReasons = array_values(array_diff($entryReasons, ['members']));
                     }
                     if ($entryReasons === []) {
                         continue;
                     }
                     if (!isset($merged[$userId])) {
-                        $merged[$userId] = ['reasons' => [], 'roles' => []];
+                        $merged[$userId] = ['role_reasons' => [], 'role_versions' => []];
                     }
-                    $merged[$userId]['reasons'] = array_values(array_unique(array_merge($merged[$userId]['reasons'], $entryReasons)));
-                    $merged[$userId]['roles'][] = $role;
+                    $current = (array)($merged[$userId]['role_reasons'][$role] ?? []);
+                    $merged[$userId]['role_reasons'][$role] = array_values(array_unique(array_merge($current, $entryReasons)));
+                    $merged[$userId]['role_versions'][$role] = $version;
                 }
             }
         }
-        $priority = ['archive', 'create', 'complete', 'status', 'manager', 'team', 'members', 'dates'];
         foreach ($merged as $userId => $entry) {
-            $userReasons = (array)$entry['reasons'];
-            $userRoles = array_values(array_unique((array)$entry['roles']));
-            $label = 'Проект изменён';
-            foreach ($priority as $candidate) {
-                if (in_array($candidate, $userReasons, true)) {
-                    $label = $eventLabels[$candidate] ?? $label;
-                    break;
-                }
+            $filtered = $this->filterProjectRolePairs(
+                $organizationId,
+                $projectPublicId,
+                (int)$userId,
+                (array)$entry['role_reasons'],
+                (array)$entry['role_versions'],
+                [
+                    'team_public_id' => $snapshot['team_public_id'] ?? null,
+                    'team_link_version' => (int)($snapshot['team_link_version'] ?? 0),
+                ]
+            );
+            if ($filtered['reasons'] === []) {
+                continue;
             }
-            $this->enqueue('projects', (int)$userId, (string)($userRoles[0] ?? 'manager'), $userReasons, [
+            $userRoles = (array)$filtered['roles'];
+            $label = $this->projectEventLabel((array)$filtered['reasons']);
+            $this->enqueue('projects', (int)$userId, (string)($userRoles[0] ?? 'manager'), (array)$filtered['reasons'], [
                 'entity_type' => 'project',
-                'project_public_id' => (string)$fact['entity_public_id'],
+                'project_public_id' => $projectPublicId,
                 'event_ref' => (string)$fact['action_key'],
                 'kind' => $kind,
                 'event_label' => $label,
                 'roles' => $userRoles,
+                'role_reasons' => (array)$filtered['role_reasons'],
+                'role_versions' => (array)$filtered['role_versions'],
+                'team_public_id' => $snapshot['team_public_id'] ?? null,
+                'team_link_version' => (int)($snapshot['team_link_version'] ?? 0),
+                'project_status_code' => $snapshotStatus,
+                'actor_id' => $actorId,
+                'added_member_ids' => $addedMemberIds,
                 'assignment_version' => (int)($fact['assignment_version'] ?? 0),
-                'format_hash' => ConfigService::formatHash((array)($settings['format'] ?? [])),
+                'format_hash' => ((string)($settings['format_hash'] ?? ConfigService::formatHash((array)($settings['format'] ?? [])))),
                 'occurred_at' => (string)($fact['occurred_at'] ?? ''),
             ], $organizationId, $config);
         }
@@ -414,7 +437,17 @@ final class DeliveryService
             // fact to a new or restored identity.
             return;
         }
+        $enabledSince = trim((string)($config['enabled_since'] ?? ''));
+        $enabledSinceTs = $enabledSince !== '' ? UtcTime::ts($enabledSince) : null;
+        if ($enabledSinceTs !== null && $occurredAtTs !== null && $enabledSinceTs > $occurredAtTs) {
+            // The channel was re-enabled after the event.
+            return;
+        }
         $prefs = $this->preferences->get($organizationId, $userId);
+        if ($occurredAt !== '') {
+            $prefs = $this->policyTransitions()
+                ->preferencesAt($organizationId, $userId, $occurredAt, $prefs);
+        }
         if (empty($prefs[$category])) {
             return;
         }
@@ -442,9 +475,18 @@ final class DeliveryService
             'previous' => !empty($context['previous']),
             'old_assignee_id' => isset($context['old_assignee_id']) ? (int)$context['old_assignee_id'] : null,
             'roles' => array_values((array)($context['roles'] ?? [])),
+            'role_reasons' => (array)($context['role_reasons'] ?? []),
+            'role_versions' => (array)($context['role_versions'] ?? []),
+            'team_public_id' => $context['team_public_id'] ?? null,
+            'team_link_version' => (int)($context['team_link_version'] ?? 0),
+            'project_status_code' => (string)($context['project_status_code'] ?? ''),
+            'assignment_version' => (int)($context['assignment_version'] ?? 0),
+            'actor_id' => (int)($context['actor_id'] ?? 0),
+            'added_member_ids' => array_values(array_map('intval', (array)($context['added_member_ids'] ?? []))),
             'new_assignee_id' => isset($context['new_assignee_id']) ? (int)$context['new_assignee_id'] : null,
             'field_reasons' => array_values((array)($context['field_reasons'] ?? [])),
             'format_hash' => (string)($context['format_hash'] ?? ''),
+            'occurred_at' => $occurredAt,
         ];
         $this->outbox->enqueue($organizationId, [
             'delivery_key' => $deliveryKey,
@@ -662,7 +704,7 @@ final class DeliveryService
         return $result;
     }
 
-    private function recipientStillEligible(int $organizationId, array $config, array $row, array $payload): ?string
+    private function recipientStillEligible(int $organizationId, array $config, array $row, array &$payload): ?string
     {
         if ((int)($row['routing_epoch'] ?? 0) !== (int)$config['routing_epoch']) {
             return 'routing_changed';
@@ -678,18 +720,102 @@ final class DeliveryService
             return 'binding_changed';
         }
         $prefs = $this->preferences->get($organizationId, (int)$row['user_id']);
-        if (empty($prefs[(string)($payload['category'] ?? 'tasks')])) {
+        $category = (string)($payload['category'] ?? 'tasks');
+        $payloadOccurredAt = (string)($payload['occurred_at'] ?? '');
+        if (empty($prefs[$category])) {
             return 'preference_disabled';
         }
-        $settings = (new ConfigService($this->pdo, $this->configs, $this->bindings, $this->credentials))
+        if ($payloadOccurredAt !== '') {
+            $eventPrefs = $this->policyTransitions()
+                ->preferencesAt($organizationId, (int)$row['user_id'], $payloadOccurredAt, $prefs);
+            if (empty($eventPrefs[$category])) {
+                return 'preference_disabled';
+            }
+        }
+        $currentSettings = (new ConfigService($this->pdo, $this->configs, $this->bindings, $this->credentials))
             ->mergeNotifications(json_decode((string)($config['notifications'] ?? ''), true) ?: []);
+        $settings = $this->effectiveSettingsForSend($organizationId, $payloadOccurredAt, $currentSettings);
         if (!empty($payload['format_hash'])
             && !hash_equals((string)$payload['format_hash'], ConfigService::formatHash((array)($settings['format'] ?? [])))) {
             return 'template_changed';
         }
         $reasons = (array)($payload['reasons'] ?? []);
-        if (!$this->payloadAllowedBySettings($settings, (string)($payload['category'] ?? 'tasks'), $payload, $reasons)) {
-            return 'policy_disabled';
+        if ((string)($payload['category'] ?? '') === 'projects' && !empty($payload['project_public_id'])) {
+            $storedRoleReasons = $payload['role_reasons'] ?? null;
+            if (is_array($storedRoleReasons)) {
+                $filtered = $this->filterProjectRolePairs(
+                    $organizationId,
+                    (string)$payload['project_public_id'],
+                    (int)$row['user_id'],
+                    $storedRoleReasons,
+                    is_array($payload['role_versions'] ?? null) ? (array)$payload['role_versions'] : [],
+                    [
+                        'team_public_id' => $payload['team_public_id'] ?? null,
+                        'team_link_version' => (int)($payload['team_link_version'] ?? 0),
+                    ]
+                );
+                if ($filtered['reasons'] === []) {
+                    return 'role_changed';
+                }
+                if ($filtered['reasons'] !== $reasons) {
+                    $payload['reasons'] = $filtered['reasons'];
+                    $payload['roles'] = $filtered['roles'];
+                    $payload['role_reasons'] = $filtered['role_reasons'];
+                    $payload['role_versions'] = $filtered['role_versions'];
+                    $payload['event_label'] = $this->projectEventLabel($filtered['reasons']);
+                    $reasons = $filtered['reasons'];
+                }
+            }
+        }
+        if ((string)($payload['category'] ?? '') === 'projects' && !empty($payload['project_public_id'])) {
+            $projectRowForStatus = $this->loadProject($organizationId, (string)$payload['project_public_id']);
+            if ($projectRowForStatus !== null) {
+                $currentStatus = (string)($projectRowForStatus['status_code'] ?? '');
+                $expectedStatus = (string)($payload['project_status_code'] ?? '');
+                $hasStatusReason = in_array('complete', $reasons, true) || in_array('status', $reasons, true);
+                $staleStatus = false;
+                if ($hasStatusReason) {
+                    if ($expectedStatus !== '') {
+                        $staleStatus = $expectedStatus !== $currentStatus;
+                    } elseif (in_array('complete', $reasons, true)) {
+                        $staleStatus = !TaskStatusSemantics::isSuccessfulCompletion($this->pdo, $currentStatus);
+                    }
+                }
+                if ($staleStatus) {
+                    $stale = ['complete', 'status'];
+                    $reasons = array_values(array_diff($reasons, $stale));
+                    $roleReasons = is_array($payload['role_reasons'] ?? null) ? (array)$payload['role_reasons'] : [];
+                    $newRoleReasons = [];
+                    foreach ($roleReasons as $role => $rr) {
+                        $kept = array_values(array_diff(array_map('strval', (array)$rr), $stale));
+                        if ($kept !== []) {
+                            $newRoleReasons[(string)$role] = $kept;
+                        }
+                    }
+                    $newRoleVersions = [];
+                    $oldRoleVersions = is_array($payload['role_versions'] ?? null) ? (array)$payload['role_versions'] : [];
+                    foreach (array_keys($newRoleReasons) as $role) {
+                        $newRoleVersions[(string)$role] = (int)($oldRoleVersions[(string)$role] ?? 0);
+                    }
+                    if ($reasons === []) {
+                        return 'status_changed';
+                    }
+                    $payload['reasons'] = $reasons;
+                    $payload['roles'] = array_keys($newRoleReasons);
+                    $payload['role_reasons'] = $newRoleReasons;
+                    $payload['role_versions'] = $newRoleVersions;
+                    $payload['event_label'] = $this->projectEventLabel($reasons);
+                }
+            }
+        }
+        $policyFailure = $this->filterPayloadByPolicy(
+            $settings,
+            (string)($payload['category'] ?? 'tasks'),
+            $payload,
+            (int)$row['user_id']
+        );
+        if ($policyFailure !== null) {
+            return $policyFailure;
         }
         $actor = $this->actors->forUser($organizationId, (int)$row['user_id']);
         if ($actor === null) {
@@ -702,6 +828,19 @@ final class DeliveryService
             }
             if (!empty($task['archived_at'])) {
                 return 'task_archived';
+            }
+            $expectedAssignmentVersion = (int)($payload['assignment_version'] ?? 0);
+            if ($expectedAssignmentVersion > 0
+                && class_exists(\Api\System\Library\Module\TaskAssignmentVersions::class)) {
+                $currentAssignmentVersion = \Api\System\Library\Module\TaskAssignmentVersions::current(
+                    $this->pdo,
+                    $organizationId,
+                    (string)$payload['task_public_id'],
+                    0
+                );
+                if ($currentAssignmentVersion > 0 && $currentAssignmentVersion !== $expectedAssignmentVersion) {
+                    return 'assignment_changed';
+                }
             }
             if (!empty($payload['previous'])) {
                 if ((int)($task['assignee_user_id'] ?? 0) === (int)($payload['old_assignee_id'] ?? 0)) {
@@ -739,55 +878,423 @@ final class DeliveryService
                 return 'project_archived';
             }
             $roles = (array)($payload['roles'] ?? []);
-            if ($roles !== [] && !$this->projectRoleStillHolds($organizationId, $projectRow, (int)$row['user_id'], $roles)) {
+            if (!is_array($payload['role_reasons'] ?? null) && $roles !== []
+                && !$this->projectRoleStillHolds($organizationId, $projectRow, (int)$row['user_id'], $roles)) {
                 return 'role_changed';
             }
         }
         return null;
     }
 
-    /** @param array<string,mixed> $settings @param array<int,mixed> $reasons */
-    private function payloadAllowedBySettings(array $settings, string $category, array $payload, array $reasons): bool
+    /** @param array<string,mixed> $fact @return array<string,mixed> */
+    private function projectRoleSnapshot(int $organizationId, string $projectPublicId, array $fact): array
     {
-        if ($category === 'tasks') {
-            $events = (array)($settings['events'] ?? []);
-            $fields = (array)($events['fields'] ?? []);
-            $previous = !empty($payload['previous']);
-            $mode = (string)($settings['reassignment'] ?? 'current');
-            foreach ($reasons as $reason) {
-                $reason = (string)$reason;
-                if ($reason === 'create' && !empty($events['create'])) return true;
-                if ($reason === 'assign' && !empty($events['assign'])) {
-                    if ($previous && in_array($mode, ['both', 'previous'], true)) return true;
-                    if (!$previous && $mode !== 'previous') return true;
+        $raw = $fact['role_snapshot'] ?? null;
+        if (is_string($raw) && trim($raw) !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded) && isset($decoded['roles']) && is_array($decoded['roles'])) {
+                return $decoded;
+            }
+        }
+        if (class_exists(\Api\System\Library\Module\ModuleRoleVersions::class)) {
+            $built = \Api\System\Library\Module\ModuleRoleVersions::snapshotProject($this->pdo, $organizationId, $projectPublicId);
+            if ($built !== []) {
+                return $built;
+            }
+        }
+        // Legacy fallback for facts written before route snapshots existed.
+        $project = $this->loadProject($organizationId, $projectPublicId);
+        if ($project === null) {
+            return [];
+        }
+        $roles = [
+            'manager' => [],
+            'creator' => [],
+            'team_manager' => [],
+            'members' => [],
+        ];
+        $managerId = (int)($project['manager_user_id'] ?? 0);
+        if ($managerId > 0) {
+            $roles['manager'][] = ['user_id' => $managerId, 'version' => 0];
+        }
+        $creatorId = (int)($project['created_by_user_id'] ?? 0);
+        if ($creatorId > 0) {
+            $roles['creator'][] = ['user_id' => $creatorId, 'version' => 0];
+        }
+        $teamId = trim((string)($project['team_public_id'] ?? ''));
+        if ($teamId !== '') {
+            $team = $this->loadTeam($organizationId, $teamId);
+            if ($team !== null) {
+                $teamManager = (int)($team['manager_user_id'] ?? 0);
+                if ($teamManager > 0) {
+                    $roles['team_manager'][] = ['user_id' => $teamManager, 'version' => 0];
                 }
-                if ($reason === 'status' && !empty($events['status'])) return true;
-                if ($reason === 'fields') {
-                    $fieldReasons = is_array($payload['field_reasons'] ?? null) ? (array)$payload['field_reasons'] : [];
-                    if ($fieldReasons !== []) {
-                        if (array_intersect($fieldReasons, $fields) !== []) return true;
-                    } elseif ($fields !== []) {
-                        return true;
+                $memberIds = json_decode((string)($team['member_user_ids'] ?? ''), true);
+                foreach ((is_array($memberIds) ? $memberIds : []) as $memberId) {
+                    $memberId = (int)$memberId;
+                    if ($memberId > 0) {
+                        $roles['members'][] = ['user_id' => $memberId, 'version' => 0];
                     }
                 }
-                if (in_array($reason, ['title', 'description', 'priority', 'dates', 'project', 'client'], true)
-                    && in_array($reason, $fields, true)) return true;
             }
-            return false;
+        }
+        return [
+            'project_public_id' => $projectPublicId,
+            'team_public_id' => $teamId !== '' ? $teamId : null,
+            'team_link_version' => 0,
+            'status_code' => (string)($project['status_code'] ?? ''),
+            'roles' => $roles,
+        ];
+    }
+
+    /** @return array<string,array<int,int>> role => user_id => version */
+    private function moduleRoleVersionMap(int $organizationId, string $scope, string $scopeKey): array
+    {
+        try {
+            $stmt = $this->pdo->prepare('SELECT role, user_id, version FROM module_role_versions
+                WHERE organization_id = :org AND scope = :scope AND scope_key = :scope_key');
+            $stmt->execute(['org' => $organizationId, 'scope' => $scope, 'scope_key' => $scopeKey]);
+            $map = [];
+            foreach (($stmt->fetchAll(PDO::FETCH_ASSOC) ?: []) as $item) {
+                $map[(string)$item['role']][(int)$item['user_id']] = (int)$item['version'];
+            }
+            return $map;
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Filters stored (role => reasons) pairs against the current project/team
+     * roles and monotonic role versions. A revoked then re-granted role has a
+     * newer version and therefore does not revive the stored pair.
+     *
+     * @param array<string,array<int,string>> $roleReasons
+     * @param array<string,int> $roleVersions
+     * @param array<string,mixed> $snapshot
+     * @return array{role_reasons:array<string,array<int,string>>,role_versions:array<string,int>,roles:array<int,string>,reasons:array<int,string>}
+     */
+    private function filterProjectRolePairs(
+        int $organizationId,
+        string $projectPublicId,
+        int $userId,
+        array $roleReasons,
+        array $roleVersions,
+        array $snapshot
+    ): array {
+        $empty = ['role_reasons' => [], 'role_versions' => [], 'roles' => [], 'reasons' => []];
+        if ($userId <= 0 || $projectPublicId === '') {
+            return $empty;
+        }
+        $project = $this->loadProject($organizationId, $projectPublicId);
+        if ($project === null) {
+            return $empty;
+        }
+        $projectVersions = $this->moduleRoleVersionMap($organizationId, 'project', $projectPublicId);
+        $currentTeamId = trim((string)($project['team_public_id'] ?? ''));
+        $snapshotTeamId = trim((string)($snapshot['team_public_id'] ?? ''));
+        $team = null;
+        $teamVersions = [];
+        if ($currentTeamId !== '' && $currentTeamId === $snapshotTeamId) {
+            $team = $this->loadTeam($organizationId, $currentTeamId);
+            if ($team !== null) {
+                $teamVersions = $this->moduleRoleVersionMap($organizationId, 'team', $currentTeamId);
+            }
+        }
+        $teamMembers = [];
+        if ($team !== null) {
+            $decodedMembers = json_decode((string)($team['member_user_ids'] ?? ''), true);
+            $teamMembers = array_map('intval', is_array($decodedMembers) ? $decodedMembers : []);
+        }
+        $currentTeamLink = (int)($projectVersions['team_link'][0] ?? 0);
+        $snapshotTeamLink = (int)($snapshot['team_link_version'] ?? 0);
+        $validRoleReasons = [];
+        $validRoleVersions = [];
+        $allReasons = [];
+        foreach ($roleReasons as $role => $reasons) {
+            $role = (string)$role;
+            $reasons = array_values(array_unique(array_map('strval', (array)$reasons)));
+            if ($reasons === []) {
+                continue;
+            }
+            $expectedVersion = (int)($roleVersions[$role] ?? 0);
+            $valid = false;
+            switch ($role) {
+                case 'manager':
+                    $valid = (int)($project['manager_user_id'] ?? 0) === $userId
+                        && (int)($projectVersions['manager'][$userId] ?? 0) === $expectedVersion;
+                    break;
+                case 'creator':
+                    $valid = (int)($project['created_by_user_id'] ?? 0) === $userId;
+                    break;
+                case 'team_manager':
+                    $valid = $team !== null
+                        && $currentTeamId !== ''
+                        && $currentTeamId === $snapshotTeamId
+                        && $currentTeamLink === $snapshotTeamLink
+                        && (int)($team['manager_user_id'] ?? 0) === $userId
+                        && (int)($teamVersions['manager'][$userId] ?? 0) === $expectedVersion;
+                    break;
+                case 'members':
+                    $valid = $team !== null
+                        && $currentTeamId !== ''
+                        && $currentTeamId === $snapshotTeamId
+                        && $currentTeamLink === $snapshotTeamLink
+                        && in_array($userId, $teamMembers, true)
+                        && (int)($teamVersions['member'][$userId] ?? 0) === $expectedVersion;
+                    break;
+            }
+            if ($valid) {
+                $validRoleReasons[$role] = $reasons;
+                $validRoleVersions[$role] = $expectedVersion;
+                $allReasons = array_merge($allReasons, $reasons);
+            }
+        }
+        return [
+            'role_reasons' => $validRoleReasons,
+            'role_versions' => $validRoleVersions,
+            'roles' => array_keys($validRoleReasons),
+            'reasons' => array_values(array_unique($allReasons)),
+        ];
+    }
+
+    /** @param array<int,string> $reasons */
+    private function projectEventLabel(array $reasons): string
+    {
+        $labels = [
+            'archive' => 'Проект в архиве',
+            'create' => 'Проект создан',
+            'complete' => 'Проект завершён',
+            'status' => 'Изменён статус проекта',
+            'manager' => 'Изменён руководитель проекта',
+            'team' => 'Изменена команда проекта',
+            'members' => 'Изменён состав команды',
+            'dates' => 'Изменены сроки проекта',
+        ];
+        foreach (['archive', 'create', 'complete', 'status', 'manager', 'team', 'members', 'dates'] as $candidate) {
+            if (in_array($candidate, $reasons, true)) {
+                return $labels[$candidate];
+            }
+        }
+        return 'Проект изменён';
+    }
+
+    /** @param array<string,mixed> $currentSettings @return array<string,mixed> */
+    private function settingsAtEvent(int $organizationId, string $occurredAt, array $currentSettings): array
+    {
+        if ($occurredAt === '') {
+            return $currentSettings;
+        }
+        try {
+            $currentKeys = PolicyTransitionsRepository::keysFromNotifications($currentSettings);
+            $eventKeys = $this->policyTransitions()
+                ->configKeysAt($organizationId, $occurredAt, $currentKeys);
+            $event = PolicyTransitionsRepository::notificationsFromKeys($eventKeys, $currentSettings);
+            $event['format_hash'] = (string)($eventKeys['format.compat'] ?? ConfigService::formatHash((array)($event['format'] ?? [])));
+            return $event;
+        } catch (\Throwable) {
+            return $currentSettings;
+        }
+    }
+
+    /**
+     * Intersects current policy with the policy reconstructed at event time:
+     * narrowing after an event still applies, and a rule disabled after the
+     * event never revives even if it was enabled again later.
+     *
+     * @param array<string,mixed> $currentSettings
+     * @return array<string,mixed>
+     */
+    private function effectiveSettingsForSend(int $organizationId, string $occurredAt, array $currentSettings): array
+    {
+        if ($occurredAt === '') {
+            return $currentSettings;
+        }
+        $event = $this->settingsAtEvent($organizationId, $occurredAt, $currentSettings);
+        $effective = $currentSettings;
+        $currentEvents = (array)($currentSettings['events'] ?? []);
+        $eventEvents = (array)($event['events'] ?? []);
+        foreach (['create', 'assign', 'status', 'comment'] as $key) {
+            $effective['events'][$key] = !empty($currentEvents[$key]) && !empty($eventEvents[$key]);
+        }
+        $effective['events']['fields'] = array_values(array_intersect(
+            array_map('strval', (array)($currentEvents['fields'] ?? [])),
+            array_map('strval', (array)($eventEvents['fields'] ?? []))
+        ));
+        $effective['skip_self'] = (array)($currentSettings['skip_self'] ?? []);
+        $eventSkip = (array)($event['skip_self'] ?? []);
+        foreach (['create', 'assign', 'change'] as $key) {
+            $effective['skip_self'][$key] = !empty($effective['skip_self'][$key]) || !empty($eventSkip[$key]);
+        }
+        $currentProjects = (array)($currentSettings['projects'] ?? []);
+        $eventProjects = (array)($event['projects'] ?? []);
+        $effective['projects'] = (array)($currentProjects);
+        $effective['projects']['enabled'] = !empty($currentProjects['enabled']) && !empty($eventProjects['enabled']);
+        $effective['projects']['events'] = array_values(array_intersect(
+            array_map('strval', (array)($currentProjects['events'] ?? [])),
+            array_map('strval', (array)($eventProjects['events'] ?? []))
+        ));
+        $recipients = [];
+        foreach (['create', 'update', 'complete', 'archive'] as $group) {
+            $recipients[$group] = array_values(array_intersect(
+                array_map('strval', (array)($currentProjects['recipients'][$group] ?? [])),
+                array_map('strval', (array)($eventProjects['recipients'][$group] ?? []))
+            ));
+        }
+        $effective['projects']['recipients'] = $recipients;
+        $effective['projects']['members_added_only'] = !empty($currentProjects['members_added_only'])
+            || !empty($eventProjects['members_added_only']);
+        $effective['projects']['skip_self'] = !empty($currentProjects['skip_self'])
+            || !empty($eventProjects['skip_self']);
+        return $effective;
+    }
+
+    /**
+     * Narrows the stored event payload to the reasons still allowed by the
+     * current policy and personal skip-self flags. Reasons enabled after the
+     * event are never added; disabled reasons are removed. Mutates $payload
+     * so the rendered label and fields match the delivered intersection.
+     *
+     * @param array<string,mixed> $settings
+     * @param array<string,mixed> $payload
+     */
+    private function filterPayloadByPolicy(array $settings, string $category, array &$payload, int $recipientId): ?string
+    {
+        $reasons = array_values(array_map('strval', (array)($payload['reasons'] ?? [])));
+        if ($reasons === []) {
+            return 'policy_disabled';
+        }
+        $actorId = (int)($payload['actor_id'] ?? 0);
+        if ($category === 'tasks') {
+            $events = (array)($settings['events'] ?? []);
+            $fields = array_values(array_map('strval', (array)($events['fields'] ?? [])));
+            $previous = !empty($payload['previous']);
+            $mode = (string)($settings['reassignment'] ?? 'current');
+            $fieldReasons = array_values(array_map('strval', (array)($payload['field_reasons'] ?? [])));
+            $allowedFieldReasons = array_values(array_intersect($fieldReasons, $fields));
+            $skip = (array)($settings['skip_self'] ?? []);
+            $selfAction = $actorId > 0 && $actorId === $recipientId;
+            $allowed = [];
+            foreach ($reasons as $reason) {
+                $enabled = false;
+                if ($reason === 'create') {
+                    $enabled = !empty($events['create']);
+                    if ($enabled && $selfAction && !empty($skip['create'])) {
+                        $enabled = false;
+                    }
+                } elseif ($reason === 'assign') {
+                    $enabled = !empty($events['assign'])
+                        && ($previous ? in_array($mode, ['both', 'previous'], true) : $mode !== 'previous');
+                    if ($enabled && $selfAction && !empty($skip['assign'])) {
+                        $enabled = false;
+                    }
+                } elseif ($reason === 'status') {
+                    $enabled = !empty($events['status']);
+                    if ($enabled && $selfAction && !empty($skip['change'])) {
+                        $enabled = false;
+                    }
+                } elseif ($reason === 'fields') {
+                    $enabled = $fieldReasons !== [] ? $allowedFieldReasons !== [] : $fields !== [];
+                    if ($enabled && $selfAction && !empty($skip['change'])) {
+                        $enabled = false;
+                    }
+                } elseif (in_array($reason, ['title', 'description', 'priority', 'dates', 'project', 'client'], true)) {
+                    $enabled = in_array($reason, $fields, true);
+                }
+                if ($enabled) {
+                    $allowed[] = $reason;
+                }
+            }
+            if ($allowed === []) {
+                return 'policy_disabled';
+            }
+            $payload['reasons'] = array_values(array_unique($allowed));
+            if (array_key_exists('field_reasons', $payload)) {
+                $payload['field_reasons'] = $allowedFieldReasons;
+            }
+            if (($payload['kind'] ?? '') === 'update' && !$previous) {
+                $payload['event_label'] = $this->updateLabel(
+                    in_array('assign', $allowed, true),
+                    in_array('status', $allowed, true),
+                    $allowedFieldReasons
+                );
+            }
+            return null;
         }
         if ($category === 'comments') {
-            return !empty($settings['events']['comment']);
+            return !empty($settings['events']['comment']) ? null : 'policy_disabled';
         }
         if ($category === 'projects') {
             $projects = (array)($settings['projects'] ?? []);
-            if (empty($projects['enabled'])) return false;
-            $allowed = (array)($projects['events'] ?? []);
-            foreach ($reasons as $reason) {
-                if (in_array((string)$reason, $allowed, true)) return true;
+            if (empty($projects['enabled'])) {
+                return 'policy_disabled';
             }
-            return false;
+            if (!empty($projects['skip_self']) && $actorId > 0 && $actorId === $recipientId) {
+                return 'policy_disabled';
+            }
+            $allowedEvents = array_values(array_map('strval', (array)($projects['events'] ?? [])));
+            $recipients = (array)($projects['recipients'] ?? []);
+            $groupForReason = static function (string $reason): string {
+                if ($reason === 'create') return 'create';
+                if ($reason === 'complete') return 'complete';
+                if ($reason === 'archive') return 'archive';
+                return 'update';
+            };
+            $roleReasons = is_array($payload['role_reasons'] ?? null) ? (array)$payload['role_reasons'] : null;
+            if (is_array($roleReasons)) {
+                $newRoleReasons = [];
+                $newRoleVersions = [];
+                $oldVersions = is_array($payload['role_versions'] ?? null) ? (array)$payload['role_versions'] : [];
+                $membersAddedOnly = !empty($projects['members_added_only']);
+                $addedMemberIds = array_map('intval', (array)($payload['added_member_ids'] ?? []));
+                foreach ($roleReasons as $role => $rr) {
+                    $role = (string)$role;
+                    $kept = [];
+                    foreach ((array)$rr as $reason) {
+                        $reason = (string)$reason;
+                        if (!in_array($reason, $allowedEvents, true)) {
+                            continue;
+                        }
+                        $group = $groupForReason($reason);
+                        $groupRoles = array_values(array_map('strval', (array)($recipients[$group] ?? [])));
+                        if (!in_array($role, $groupRoles, true)) {
+                            continue;
+                        }
+                        if ($reason === 'members' && $membersAddedOnly
+                            && !in_array($recipientId, $addedMemberIds, true)) {
+                            continue;
+                        }
+                        $kept[] = $reason;
+                    }
+                    if ($kept !== []) {
+                        $newRoleReasons[$role] = array_values(array_unique($kept));
+                        $newRoleVersions[$role] = (int)($oldVersions[$role] ?? 0);
+                    }
+                }
+                if ($newRoleReasons === []) {
+                    return 'policy_disabled';
+                }
+                $all = [];
+                foreach ($newRoleReasons as $rr) {
+                    $all = array_merge($all, $rr);
+                }
+                $all = array_values(array_unique($all));
+                $payload['role_reasons'] = $newRoleReasons;
+                $payload['role_versions'] = $newRoleVersions;
+                $payload['roles'] = array_keys($newRoleReasons);
+                $payload['reasons'] = $all;
+                $payload['event_label'] = $this->projectEventLabel($all);
+                return null;
+            }
+            $kept = array_values(array_intersect($reasons, $allowedEvents));
+            if ($kept === []) {
+                return 'policy_disabled';
+            }
+            $payload['reasons'] = $kept;
+            $payload['event_label'] = $this->projectEventLabel($kept);
+            return null;
         }
-        return false;
+        return 'policy_disabled';
     }
 
     /** @param array<string,mixed> $projectRow @param array<int,mixed> $roles */

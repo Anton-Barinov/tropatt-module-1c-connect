@@ -51,38 +51,46 @@ final class OutboxRepository
         }
     }
 
-    /** @return array<int,array<string,mixed>> */
+    /**
+     * Claims a bounded batch with conditional row updates instead of a
+     * multi-row SELECT ... FOR UPDATE transaction. Several workers may inspect
+     * the same candidates, but each row can be claimed by exactly one worker
+     * and no gap locks / cross-row transaction can deadlock under load.
+     *
+     * @return array<int,array<string,mixed>>
+     */
     public function claimBatch(int $organizationId, int $limit, int $leaseSeconds = 45): array
     {
+        $limit = max(1, min(200, $limit));
         $now = gmdate('Y-m-d H:i:s');
-        $leaseUntil = gmdate('Y-m-d H:i:s', time() + $leaseSeconds);
-        $this->pdo->beginTransaction();
-        try {
-            $stmt = $this->pdo->prepare("SELECT * FROM mod_crm_one_c_connect_outbox
-                WHERE organization_id = :org AND state IN ('pending','retry_wait') AND available_at <= :now
-                ORDER BY available_at ASC, id ASC LIMIT {$limit} FOR UPDATE");
-            $stmt->execute(['org' => $organizationId, 'now' => $now]);
-            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
-            $claimed = [];
-            foreach ($rows as $row) {
-                $token = bin2hex(random_bytes(16));
-                $upd = $this->pdo->prepare("UPDATE mod_crm_one_c_connect_outbox
-                    SET state = 'claimed', claim_token = :token, claim_until = :until, updated_at = :now
-                    WHERE id = :id AND state IN ('pending','retry_wait')");
-                $upd->execute(['token' => $token, 'until' => $leaseUntil, 'now' => $now, 'id' => (int)$row['id']]);
-                if ($upd->rowCount() === 1) {
-                    $row['claim_token'] = $token;
-                    $claimed[] = $row;
-                }
+        $leaseUntil = gmdate('Y-m-d H:i:s', time() + max(5, $leaseSeconds));
+        $stmt = $this->pdo->prepare("SELECT * FROM mod_crm_one_c_connect_outbox
+            WHERE organization_id = :org AND state IN ('pending','retry_wait') AND available_at <= :now
+            ORDER BY available_at ASC, id ASC LIMIT {$limit}");
+        $stmt->execute(['org' => $organizationId, 'now' => $now]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
+        $upd = $this->pdo->prepare("UPDATE mod_crm_one_c_connect_outbox
+            SET state = 'claimed', claim_token = :token, claim_until = :until, updated_at = :now_updated
+            WHERE id = :id AND organization_id = :org AND state IN ('pending','retry_wait') AND available_at <= :now_available");
+        $claimed = [];
+        foreach ($rows as $row) {
+            $token = bin2hex(random_bytes(16));
+            $upd->execute([
+                'token' => $token,
+                'until' => $leaseUntil,
+                'now_updated' => $now,
+                'now_available' => $now,
+                'id' => (int)$row['id'],
+                'org' => $organizationId,
+            ]);
+            if ($upd->rowCount() === 1) {
+                $row['state'] = 'claimed';
+                $row['claim_token'] = $token;
+                $row['claim_until'] = $leaseUntil;
+                $claimed[] = $row;
             }
-            $this->pdo->commit();
-            return $claimed;
-        } catch (\Throwable $e) {
-            if ($this->pdo->inTransaction()) {
-                $this->pdo->rollBack();
-            }
-            throw $e;
         }
+        return $claimed;
     }
 
     public function markSending(int $id, string $token): bool

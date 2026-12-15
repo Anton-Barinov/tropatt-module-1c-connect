@@ -120,7 +120,7 @@ final class OneCConnectServiceProvider extends AbstractModuleServiceProvider imp
         $dispatcher->dispatch(
             'crm.one-c-connect',
             ProcessOutboxJob::class,
-            ['limit' => 20],
+            ['limit' => 50],
             0,
             $context,
             'event:' . $event . ':' . $publicId . ':' . bin2hex(random_bytes(8))

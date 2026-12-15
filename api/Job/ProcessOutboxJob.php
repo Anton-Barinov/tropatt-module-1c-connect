@@ -41,6 +41,6 @@ final class ProcessOutboxJob implements WorkspaceModuleJobInterface
             new ActorFactory($pdo, $container->get('service.authz')),
             $credentials
         );
-        $service->run($context->organizationId, max(1, min(20, (int)($payload['limit'] ?? 20))));
+        $service->run($context->organizationId, max(1, min(50, (int)($payload['limit'] ?? 20))));
     }
 }

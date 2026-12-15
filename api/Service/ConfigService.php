@@ -9,6 +9,7 @@ use Module\Crm\OneCConnect\Http\TransportInterface;
 use Module\Crm\OneCConnect\Repository\BindingRepository;
 use Module\Crm\OneCConnect\Repository\ConfigRepository;
 use Module\Crm\OneCConnect\Repository\MenuRepository;
+use Module\Crm\OneCConnect\Repository\PolicyTransitionsRepository;
 use PDO;
 
 final class ConfigService
@@ -74,21 +75,37 @@ final class ConfigService
         return ['create' => true, 'update' => true, 'comment' => true, 'skip_self' => true];
     }
 
-    /** @param array<string,mixed> $format */
+    /**
+     * Compatibility hash of a message format. Cosmetic changes (line order
+     * and localized labels) keep pending deliveries and render them with the
+     * new style; representation/context/composition changes cancel them.
+     *
+     * @param array<string,mixed> $format
+     */
     public static function formatHash(array $format): string
     {
-        $normalize = static function (mixed $value) use (&$normalize): mixed {
-            if (is_array($value)) {
-                if (!array_is_list($value)) {
-                    ksort($value);
-                }
-                foreach ($value as $k => $v) {
-                    $value[$k] = $normalize($v);
-                }
-            }
-            return $value;
-        };
-        return hash('sha256', json_encode($normalize($format), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '');
+        $lines = array_values(array_unique(array_map('strval', (array)($format['lines'] ?? []))));
+        sort($lines);
+        $compat = [
+            'preset' => (string)($format['preset'] ?? 'original'),
+            'task_number' => (string)($format['task_number'] ?? 'key'),
+            'project_number' => (string)($format['project_number'] ?? 'prefix'),
+            'context_mode' => (string)($format['context_mode'] ?? 'paired'),
+            'lines' => $lines,
+        ];
+        return hash('sha256', json_encode($compat, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '');
+    }
+
+    /** @param array<string,mixed> $before @param array<string,mixed> $after */
+    private function recordPolicyTransitions(int $organizationId, array $before, array $after): void
+    {
+        if (!class_exists(PolicyTransitionsRepository::class)) {
+            return;
+        }
+        try {
+            (new PolicyTransitionsRepository($this->pdo))->recordConfigChange($organizationId, $before, $after);
+        } catch (\Throwable) {
+        }
     }
 
     /** @param array<string,mixed> $notifications @return array<string,mixed> */
@@ -451,6 +468,9 @@ final class ConfigService
         }
         if (!$this->configs->update($organizationId, $expectedRevision, $set)) {
             return ['ok' => false, 'error' => 'revision_conflict'];
+        }
+        if ($hasNotifications || $hasFlags) {
+            $this->recordPolicyTransitions($organizationId, $storedNotifications, $effectiveNotifications);
         }
         if ($connectionChanged) {
             // Never move the old queue to a new line/profile/identity.
@@ -879,6 +899,7 @@ final class ConfigService
         ])) {
             return ['ok' => false, 'error' => 'revision_conflict'];
         }
+        $this->recordPolicyTransitions($organizationId, $current, $merged);
         $this->cancelDisabledPending($organizationId, $merged);
         $this->journal()->info('notifications.saved', 'Настройки уведомлений сохранены', [
             'revision' => $expectedRevision + 1,
@@ -953,6 +974,8 @@ final class ConfigService
         }
 
         $oldPassword = $this->credentials->getSecret(self::MODULE, $organizationId, self::PASSWORD_KEY);
+        $oldNotifications = $this->mergeNotifications($this->decodeJson((string)($current['notifications'] ?? ''), []));
+        $newNotifications = $this->mergeNotifications($this->decodeJson((string)($draft['notifications'] ?? ''), []));
         $this->credentials->setSecret(self::MODULE, $organizationId, self::PASSWORD_KEY, $draftPassword);
         $set = [
             'profile_id' => (string)$draft['profile_id'],
@@ -973,6 +996,9 @@ final class ConfigService
         ];
         try {
             $updated = $this->configs->update($organizationId, (int)$current['revision'], $set);
+            if ($updated) {
+                $this->recordPolicyTransitions($organizationId, $oldNotifications, $newNotifications);
+            }
         } catch (\PDOException $e) {
             if ($oldPassword !== null) {
                 $this->credentials->setSecret(self::MODULE, $organizationId, self::PASSWORD_KEY, $oldPassword);
