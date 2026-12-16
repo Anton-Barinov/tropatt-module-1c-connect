@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.3' };
+  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.4' };
   var BASE = '_module/crm.one-c-connect/';
   var state = {
     config: null,
@@ -2567,7 +2567,11 @@
     return source.subscription_state || 'disabled';
   }
   function sortedActiveBindings(recipients) {
-    return Array.prototype.slice.call(recipients ? recipients.values() : []).sort(function (a, b) {
+    var items = [];
+    if (recipients && typeof recipients.forEach === 'function') {
+      recipients.forEach(function (item) { items.push(item); });
+    }
+    return items.sort(function (a, b) {
       var sa = String((a.binding && a.binding.active_since) || '');
       var sb = String((b.binding && b.binding.active_since) || '');
       if (sa !== sb) return sa < sb ? 1 : -1;
