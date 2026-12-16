@@ -420,8 +420,22 @@ final class WebhookService
             $this->journal()->error('webhook.processing_failed', 'Не удалось обработать входящее сообщение', [
                 'message_type' => $messageType,
                 'exception' => get_class($e),
+                'code' => mb_substr((string)$e->getCode(), 0, 40),
             ], $organizationId);
-            return $this->response(503, ['error' => 'processing_failed']);
+            $fallbackDelivered = false;
+            if ($userId !== '' && $authorIsUser && in_array($messageType, [1, 70], true)) {
+                try {
+                    $fallback = $this->reply($organizationId, $config, $userId, 'Не удалось обработать сообщение. Попробуйте ещё раз или напишите «Меню».', null);
+                    $fallbackDelivered = !empty($fallback['ok']);
+                } catch (\Throwable) {
+                }
+            }
+            return $this->response(200, ['ok' => true, 'delivery' => $fallbackDelivered ? 'sent' : 'failed', 'error' => 'processing_failed']);
+        }
+
+        if ($reply === null && $userId !== '' && $authorIsUser && in_array($messageType, [1, 70], true)) {
+            $reply = 'Сообщение получено. Напишите «Меню», чтобы выбрать действие.';
+            $keyboard = null;
         }
 
         $deliveryFailed = false;
@@ -432,7 +446,7 @@ final class WebhookService
                 // One documented fallback only for an explicit keyboard
                 // rejection: the same text without a keyboard. Timeouts and
                 // ambiguous responses are never retried automatically.
-                $fallback = $this->reply($organizationId, $config, $userId, $reply . "\nКнопки недоступны, работает ввод цифр.", null);
+                $fallback = $this->reply($organizationId, $config, $userId, $reply . "\nКнопки недоступны. Отправьте 1, 2, «Завершить» или «Отмена» текстом.", null);
                 $deliveryFailed = empty($fallback['ok']);
             }
         }
@@ -474,11 +488,23 @@ final class WebhookService
         }
         try {
             $client = ConnectApiClient::fromConfig(array_merge($config, ['password' => $password]), $this->transport, new ApiRateLimiter($this->pdo), 'chat');
-            $response = $client->reply((string)$config['line_id'], $userId, (string)$config['bot_author_id'], $text, $keyboard);
-            $body = strtolower((string)$response->body);
-            $keyboardRejected = $keyboard !== null && $response->status === 400
-                && (str_contains($body, 'keyboard') || str_contains($body, 'button') || str_contains($body, 'клавиатур') || str_contains($body, 'кнопк'));
-            return ['ok' => $response->isSuccess(), 'keyboard_rejected' => $keyboardRejected, 'status' => $response->status];
+            $last = ['ok' => false, 'keyboard_rejected' => false, 'status' => 0];
+            for ($attempt = 1; $attempt <= 2; $attempt++) {
+                $response = $client->reply((string)$config['line_id'], $userId, (string)$config['bot_author_id'], $text, $keyboard);
+                $body = strtolower((string)$response->body);
+                $keyboardRejected = $keyboard !== null && in_array($response->status, [400, 422], true)
+                    && (str_contains($body, 'keyboard') || str_contains($body, 'button') || str_contains($body, 'клавиатур') || str_contains($body, 'кнопк'));
+                $last = ['ok' => $response->isSuccess(), 'keyboard_rejected' => $keyboardRejected, 'status' => $response->status];
+                if ($last['ok'] || $keyboardRejected) {
+                    return $last;
+                }
+                if ($attempt < 2 && ($response->status === 0 || $response->status >= 500)) {
+                    usleep(150000);
+                    continue;
+                }
+                return $last;
+            }
+            return $last;
         } catch (ConnectApiException) {
             return ['ok' => false, 'keyboard_rejected' => false, 'status' => 0];
         }

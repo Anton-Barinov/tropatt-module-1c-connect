@@ -21,7 +21,7 @@ final class OneCConnectWebController extends Controller
         }
         $canManage = crmWebApiCheckAnyPermission($sessionToken, ['settings.manage'], $this->baseDir);
         $manifest = json_decode((string)@file_get_contents(dirname(__DIR__, 2) . '/manifest.json'), true);
-        $version = is_array($manifest) ? (string)($manifest['version'] ?? '1.2.5') : '1.2.5';
+        $version = is_array($manifest) ? (string)($manifest['version'] ?? '1.2.6') : '1.2.6';
         // The chat menu is part of the initial release; do not gate it by a
         // synthetic version history.
         $menuAvailable = $canView;

@@ -73,24 +73,20 @@ final class MenuService
         $dialogState = (string)$dialog['state'];
         $step = (string)($dialog['step'] ?? 'none');
 
-        // Service events first: they only pause or close the matching dialog.
-        if ($messageType === 80) {
-            if ($dialogState !== 'closed') {
-                $this->closeDialog($organizationId, $dialogId, ['state' => 'closed', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null]);
-                return ['reply' => null, 'keyboard' => null, 'state' => 'closed', 'result' => 'assigned'];
-            }
-            return ['reply' => null, 'keyboard' => null, 'state' => 'closed', 'result' => 'ignored'];
-        }
-        if (in_array($messageType, [81, 83, 84, 85, 86, 87, 88, 89], true)) {
-            $this->closeDialog($organizationId, $dialogId, ['state' => 'closed', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null]);
-            return ['reply' => null, 'keyboard' => null, 'state' => 'closed', 'result' => 'transferred'];
+        // Service events first: only explicit close events close the dialog.
+        if (in_array($messageType, [80, 81, 83, 84, 85, 86, 87, 88, 89], true)) {
+            return ['reply' => null, 'keyboard' => null, 'state' => $dialogState, 'result' => $messageType === 80 ? 'assigned' : 'transferred'];
         }
         if (in_array($messageType, [82, 90, 91, 92, 93], true)) {
             $this->closeDialog($organizationId, $dialogId, ['state' => 'closed', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null]);
             return ['reply' => null, 'keyboard' => null, 'state' => 'closed', 'result' => 'closed_by_provider'];
         }
         if ($messageType === 200) {
-            $this->dialogs->update($organizationId, $dialogId, ['state' => 'idle', 'step' => 'none', 'expires_at' => null]);
+            $this->dialogs->update($organizationId, $dialogId, [
+                'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
+                'encrypted_draft' => null,
+            ]);
+            $this->fileImport?->cancelUnattachedForDialog($organizationId, $dialogId, 'returned_to_bot');
             return ['reply' => null, 'keyboard' => null, 'state' => 'idle', 'result' => 'returned_to_bot'];
         }
         if (in_array($messageType, [20, 21], true)) {
@@ -103,7 +99,7 @@ final class MenuService
         }
 
         if ($dialogState === 'closed') {
-            return ['reply' => null, 'keyboard' => null, 'state' => 'closed', 'result' => 'closed_dialog'];
+            return $this->showMenu($organizationId, $dialogId, $dialogState, $step, $menu);
         }
 
         if ($dialogState === 'collecting' && !empty($dialog['collecting_until'])
@@ -122,7 +118,7 @@ final class MenuService
 
         // Expired waiting: command selection still works, free text/file do not.
         $expiredWaiting = false;
-        if (in_array($dialogState, ['waiting_new', 'waiting_finish'], true)
+        if ($step !== 'draft' && in_array($dialogState, ['waiting_new', 'waiting_finish'], true)
             && !empty($dialog['expires_at']) && \Module\Crm\OneCConnect\Service\UtcTime::ts((string)$dialog['expires_at']) <= $now) {
             $dialogState = 'idle';
             $step = 'none';
@@ -142,7 +138,7 @@ final class MenuService
         $combineCaptionWithFile = $eventFile !== null
             && $caption !== ''
             && in_array($dialogState, ['waiting_new', 'waiting_finish'], true)
-            && in_array($step, ['text', 'title', 'body'], true);
+            && in_array($step, ['text', 'title', 'body', 'draft'], true);
         if ($hasFile) {
             if ($expiredWaiting) {
                 return [
@@ -197,6 +193,19 @@ final class MenuService
             return ['reply' => null, 'keyboard' => null, 'state' => $dialogState, 'result' => 'unsupported_type'];
         }
 
+        $waitingMode = in_array($dialogState, ['waiting_new', 'waiting_finish'], true);
+        $mode = $dialogState === 'waiting_new' ? 'new' : ($dialogState === 'waiting_finish' ? 'finish' : '');
+        $profile = $mode !== '' ? (array)($commands[$mode] ?? []) : [];
+        if ($waitingMode && $step === 'draft') {
+            if (empty($profile['enabled'])) {
+                return $this->showMenu($organizationId, $dialogId, $dialogState, $step, $menu);
+            }
+            return $this->handleDraftMessage($organizationId, $config, $menu, $binding, $actor, $dialog, $mode, $profile, $text, $newEnabled, $finishEnabled);
+        }
+        if ($waitingMode && $step === 'text' && $this->matchFinishCommand(mb_strtolower(trim($text)))) {
+            return ['reply' => $this->selectionPrompt($mode), 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'finish_needs_content'];
+        }
+
         $selection = $this->matchSelection($text, $newEnabled, $finishEnabled);
         if ($selection === 'menu') {
             return $this->showMenu($organizationId, $dialogId, $dialogState, $step, $menu);
@@ -247,9 +256,7 @@ final class MenuService
                 : null;
             $projectDraft = ['mode' => $mode];
             $step = 'text';
-            $reply = $mode === 'new'
-                ? 'Напишите текст задачи. Можно приложить файл. Отмена — выйти'
-                : 'Напишите текст выполненной работы. Создам завершённую задачу';
+            $reply = $this->selectionPrompt($mode);
             $askProject = $projectMode === 'ask';
             $projectLabel = '';
             if ($projectMode === 'personal') {
@@ -313,7 +320,7 @@ final class MenuService
                 'task_public_id' => null,
                 'menu_revision' => (int)($menu['revision'] ?? 0),
             ]);
-            return ['reply' => $reply, 'keyboard' => [[['text' => 'Отмена']]], 'state' => $targetState, 'result' => $step === 'project' ? 'awaiting_project' : ($step === 'assignee' ? 'awaiting_assignee' : 'mode_selected')];
+            return ['reply' => $reply, 'keyboard' => $this->draftKeyboard(), 'state' => $targetState, 'result' => $step === 'project' ? 'awaiting_project' : ($step === 'assignee' ? 'awaiting_assignee' : 'mode_selected')];
         }
 
         // A disabled command typed directly must not become task text.
@@ -417,46 +424,35 @@ final class MenuService
         }
 
         if ($text === '') {
-            return ['reply' => 'Пустое сообщение. Напишите текст записи.', 'keyboard' => [[['text' => 'Отмена']]], 'state' => $dialogState, 'result' => 'empty'];
+            return ['reply' => 'Пустое сообщение. Напишите текст записи.', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'empty'];
         }
 
         $textMode = (string)($profile['text']['mode'] ?? 'first_line');
         if ($textMode === 'separate') {
+            $existingDraft = $this->readDraft($organizationId, $dialog) ?? [];
+            $draft = array_merge($existingDraft, ['mode' => $mode]);
+            unset($draft['title'], $draft['body'], $draft['minutes'], $draft['review_code'], $draft['logged_at'], $draft['messages_count']);
             $this->dialogs->update($organizationId, $dialogId, [
                 'step' => 'title', 'step_revision' => (int)$dialog['step_revision'] + 1,
-                'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode(['mode' => $mode], JSON_UNESCAPED_UNICODE)),
+                'expires_at' => gmdate('Y-m-d H:i:s', $now + $waitSeconds),
+                'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
             ]);
-            return ['reply' => 'Напишите заголовок (одна строка до 255 символов).', 'keyboard' => [[['text' => 'Отмена']]], 'state' => $dialogState, 'result' => 'awaiting_title'];
+            return ['reply' => 'Напишите заголовок (одна строка до 255 символов).', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'awaiting_title'];
         }
         $parsed = $this->parseText($text, $profile);
         if ($parsed === null) {
-            return ['reply' => 'Не удалось разобрать текст. Напишите заголовок задачи.', 'keyboard' => [[['text' => 'Отмена']]], 'state' => $dialogState, 'result' => 'invalid_text'];
+            return ['reply' => 'Не удалось разобрать текст. Напишите заголовок задачи.', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'invalid_text'];
         }
         $existingDraft = $this->readDraft($organizationId, $dialog) ?? [];
-        $draft = array_merge($existingDraft, ['title' => $parsed['title'], 'body' => $parsed['body'], 'mode' => $mode]);
+        $draft = array_merge($existingDraft, ['title' => $parsed['title'], 'body' => $parsed['body'], 'mode' => $mode, 'messages_count' => 1]);
         unset($draft['minutes'], $draft['review_code'], $draft['logged_at']);
-        $timeMode = (string)($profile['time_mode'] ?? 'off');
-        if ($mode === 'finish' && in_array($timeMode, ['optional', 'required'], true)) {
-            $worklogOk = $this->worklogAvailableForFinish($actor);
-            if (!$worklogOk && $timeMode === 'required') {
-                $this->dialogs->update($organizationId, $dialogId, [
-                    'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'encrypted_draft' => null,
-                ]);
-                return ['reply' => $this->worklogUnavailableReply(true), 'keyboard' => $this->menuKeyboard($newEnabled, $finishEnabled), 'state' => 'idle', 'result' => 'time_unavailable'];
-            }
-            $draft['time_unavailable'] = !$worklogOk;
-            $this->dialogs->update($organizationId, $dialogId, [
-                'step' => 'minutes', 'step_revision' => (int)$dialog['step_revision'] + 1,
-                'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
-            ]);
-            return ['reply' => $this->minutesPrompt($timeMode, $worklogOk), 'keyboard' => $timeMode === 'optional'
-                ? [[['text' => 'Без времени']], [['text' => 'Отмена']]]
-                : [[['text' => 'Отмена']]], 'state' => $dialogState, 'result' => $worklogOk ? 'awaiting_minutes' : 'awaiting_minutes_unavailable'];
-        }
-        if (!empty($profile['review'])) {
-            return $this->enterReview($organizationId, $config, $dialog, $profile, $draft, $dialogState, $actor);
-        }
-        return $this->createTask($organizationId, $config, $binding, $actor, $dialog, $profile, $parsed['title'], $parsed['body'], $mode, null, $menu);
+        $this->dialogs->update($organizationId, $dialogId, [
+            'step' => 'draft',
+            'step_revision' => (int)($dialog['step_revision'] ?? 0) + 1,
+            'expires_at' => gmdate('Y-m-d H:i:s', $now + $waitSeconds),
+            'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
+        ]);
+        return ['reply' => $this->draftPromptText($mode), 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'draft_started'];
     }
 
     private function handleStep(
@@ -478,9 +474,13 @@ final class MenuService
             $this->dialogs->update($organizationId, (int)$dialog['id'], ['state' => 'idle', 'step' => 'none', 'encrypted_draft' => null]);
             return ['reply' => 'Черновик потерян. Выберите пункт меню заново.', 'keyboard' => $this->menuKeyboard($newEnabled, $finishEnabled), 'state' => 'idle', 'result' => 'draft_lost'];
         }
+        $finishCommand = $this->matchFinishCommand(mb_strtolower(trim($text)));
         if ($step === 'project') {
             $rawText = $this->stripTextPrefix($text);
             $normalized = mb_strtolower(trim($rawText));
+            if ($finishCommand) {
+                return ['reply' => 'Сначала выберите проект из списка или нажмите «Отмена».', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'finish_needs_project'];
+            }
             $all = (array)($draft['project_all'] ?? []);
             $page = max(0, (int)($draft['project_page'] ?? 0));
             $query = (string)($draft['project_query'] ?? '');
@@ -589,14 +589,15 @@ final class MenuService
                 'step_revision' => (int)$dialog['step_revision'] + 1,
                 'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
             ]);
-            $prompt = $mode === 'new'
-                ? 'Напишите текст задачи. Можно приложить файл. Отмена — выйти'
-                : 'Напишите текст выполненной работы. Создам завершённую задачу';
-            return ['reply' => 'Проект: ' . $selected['title'] . "\n" . $prompt, 'keyboard' => [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'project_selected'];
+            $prompt = $this->selectionPrompt($mode);
+            return ['reply' => 'Проект: ' . $selected['title'] . "\n" . $prompt, 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'project_selected'];
         }
         if ($step === 'assignee') {
             $rawText = $this->stripTextPrefix($text);
             $normalized = mb_strtolower(trim($rawText));
+            if ($finishCommand) {
+                return ['reply' => 'Сначала выберите исполнителя из списка или нажмите «Отмена».', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'finish_needs_assignee'];
+            }
             $all = (array)($draft['assignee_all'] ?? []);
             $page = max(0, (int)($draft['assignee_page'] ?? 0));
             $query = (string)($draft['assignee_query'] ?? '');
@@ -671,59 +672,62 @@ final class MenuService
                 'step_revision' => (int)$dialog['step_revision'] + 1,
                 'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
             ]);
-            $prompt = $mode === 'new'
-                ? 'Напишите текст задачи. Можно приложить файл. Отмена — выйти'
-                : 'Напишите текст выполненной работы. Создам завершённую задачу';
-            return ['reply' => 'Исполнитель: ' . $selected['title'] . "\n" . $prompt, 'keyboard' => [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'assignee_selected'];
+            $prompt = $this->selectionPrompt($mode);
+            return ['reply' => 'Исполнитель: ' . $selected['title'] . "\n" . $prompt, 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'assignee_selected'];
         }
         if ($step === 'title') {
+            if ($finishCommand) {
+                return ['reply' => 'Сначала напишите заголовок (одна строка до 255 символов).', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'finish_needs_title'];
+            }
             $title = trim(preg_replace('/\s+/u', ' ', $this->stripTextPrefix($text)) ?? $text);
             if ($title === '' || mb_strlen($title) > 255) {
-                return ['reply' => 'Заголовок должен быть от 1 до 255 символов. Напишите заголовок ещё раз.', 'keyboard' => [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'invalid_title'];
+                return ['reply' => 'Заголовок должен быть от 1 до 255 символов. Напишите заголовок ещё раз.', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'invalid_title'];
             }
             $draft['title'] = $title;
+            unset($draft['body'], $draft['minutes'], $draft['review_code'], $draft['logged_at'], $draft['messages_count']);
             $this->dialogs->update($organizationId, (int)$dialog['id'], [
                 'step' => 'body', 'step_revision' => (int)$dialog['step_revision'] + 1,
+                'expires_at' => gmdate('Y-m-d H:i:s', time() + max(300, min(3600, ((int)($menu['wait_minutes'] ?? 15)) * 60))),
                 'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
             ]);
-            return ['reply' => 'Добавьте описание или напишите Пропустить.', 'keyboard' => [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'awaiting_body'];
+            return ['reply' => 'Добавьте описание или напишите Пропустить.', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'awaiting_body'];
         }
         if ($step === 'body') {
             $body = $this->stripTextPrefix($text);
-            if (mb_strtolower(trim($body)) === 'пропустить') {
+            if ($finishCommand) {
+                $body = '';
+            } elseif (mb_strtolower(trim($body)) === 'пропустить') {
                 $body = '';
             }
             if (mb_strlen($body) > 65000) {
-                return ['reply' => 'Описание слишком длинное. Сократите текст.', 'keyboard' => [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'body_too_long'];
+                return ['reply' => 'Описание слишком длинное. Сократите текст.', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'body_too_long'];
             }
             $draft['body'] = $body;
-            $timeMode = (string)($profile['time_mode'] ?? 'off');
-            if ($mode === 'finish' && in_array($timeMode, ['optional', 'required'], true)) {
-                $worklogOk = $this->worklogAvailableForFinish($actor);
-                if (!$worklogOk && $timeMode === 'required') {
-                    $this->dialogs->update($organizationId, (int)$dialog['id'], [
-                        'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'encrypted_draft' => null,
-                    ]);
-                    return ['reply' => $this->worklogUnavailableReply(true), 'keyboard' => $this->menuKeyboardFor($menu), 'state' => 'idle', 'result' => 'time_unavailable'];
-                }
-                $draft['time_unavailable'] = !$worklogOk;
-                $this->dialogs->update($organizationId, (int)$dialog['id'], [
-                    'step' => 'minutes', 'step_revision' => (int)$dialog['step_revision'] + 1,
-                    'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
-                ]);
-                return ['reply' => $this->minutesPrompt($timeMode, $worklogOk), 'keyboard' => $timeMode === 'optional'
-                    ? [[['text' => 'Без времени']], [['text' => 'Отмена']]]
-                    : [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => $worklogOk ? 'awaiting_minutes' : 'awaiting_minutes_unavailable'];
+            $draft['mode'] = $mode;
+            $draft['messages_count'] = max(1, (int)($draft['messages_count'] ?? 0));
+            unset($draft['minutes'], $draft['review_code'], $draft['logged_at']);
+            $waitSeconds = max(300, min(3600, ((int)($menu['wait_minutes'] ?? 15)) * 60));
+            $this->dialogs->update($organizationId, (int)$dialog['id'], [
+                'step' => 'draft', 'step_revision' => (int)$dialog['step_revision'] + 1,
+                'expires_at' => gmdate('Y-m-d H:i:s', time() + $waitSeconds),
+                'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
+            ]);
+            if ($finishCommand) {
+                $dialog['step'] = 'draft';
+                return $this->finalizeDraft($organizationId, $config, $menu, $binding, $actor, $dialog, $mode, $profile, $draft, $newEnabled, $finishEnabled);
             }
-            if (!empty($profile['review'])) {
-                return $this->enterReview($organizationId, $config, $dialog, $profile, $draft, (string)$dialog['state'], $actor);
-            }
-            return $this->createTask($organizationId, $config, $binding, $actor, $dialog, $profile, (string)$draft['title'], (string)$draft['body'], $mode, null, $menu);
+            return ['reply' => $this->draftPromptText($mode), 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'draft_started'];
         }
         if ($step === 'minutes') {
             $normalized = mb_strtolower(trim($this->stripTextPrefix($text)));
             $timeMode = (string)($profile['time_mode'] ?? 'off');
             $worklogOk = $this->worklogAvailableForFinish($actor);
+            if ($this->matchFinishCommand($normalized)) {
+                if ($timeMode === 'required') {
+                    return ['reply' => 'Время обязательно. Введите длительность, например 45 мин.', 'keyboard' => [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'minutes_required'];
+                }
+                $normalized = 'без времени';
+            }
             if ($normalized === 'без времени') {
                 if ($timeMode === 'required') {
                     return ['reply' => 'Время обязательно. Введите длительность, например 45 мин.', 'keyboard' => [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'minutes_required'];
@@ -758,24 +762,15 @@ final class MenuService
         if ($step === 'review') {
             $plain = trim($text);
             if (in_array(mb_strtolower($plain), ['назад', 'back'], true)) {
-                $textMode = (string)($profile['text']['mode'] ?? 'first_line');
-                unset($draft['review_code'], $draft['logged_at']);
-                if ($textMode === 'separate') {
-                    $nextStep = 'body';
-                    $reply = 'Добавьте описание или напишите Пропустить.';
-                } else {
-                    $nextStep = 'text';
-                    unset($draft['title'], $draft['body'], $draft['minutes']);
-                    $reply = $mode === 'new'
-                        ? 'Напишите текст задачи. Можно приложить файл. Отмена — выйти'
-                        : 'Напишите текст выполненной работы. Создам завершённую задачу';
-                }
+                unset($draft['review_code'], $draft['logged_at'], $draft['minutes']);
+                $waitSeconds = max(300, min(3600, ((int)($menu['wait_minutes'] ?? 15)) * 60));
                 $this->dialogs->update($organizationId, (int)$dialog['id'], [
-                    'step' => $nextStep,
+                    'step' => 'draft',
                     'step_revision' => (int)$dialog['step_revision'] + 1,
+                    'expires_at' => gmdate('Y-m-d H:i:s', time() + $waitSeconds),
                     'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
                 ]);
-                return ['reply' => $reply, 'keyboard' => [[['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'review_back'];
+                return ['reply' => $this->draftPromptText($mode), 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'review_back'];
             }
             $code = (string)($draft['review_code'] ?? '');
             $accept = $plain === $code || mb_strtolower($plain) === mb_strtolower('Создать ' . $code);
@@ -793,7 +788,7 @@ final class MenuService
             }
             return $this->createTask($organizationId, $config, $binding, $actor, $dialog, $profile, (string)$draft['title'], (string)($draft['body'] ?? ''), $mode, $draft['minutes'] ?? null, $menu);
         }
-        return ['reply' => null, 'keyboard' => null, 'state' => (string)$dialog['state'], 'result' => 'unknown_step'];
+        return $this->showMenu($organizationId, (int)$dialog['id'], (string)$dialog['state'], 'none', $menu);
     }
 
     private function enterReview(int $organizationId, array $config, array $dialog, array $profile, array $draft, string $state, array $actor = []): array
@@ -1038,12 +1033,16 @@ final class MenuService
             $link = $readBack !== null ? $this->linkForTask($taskPublicId, $organizationId) : null;
             $prefix = $mode === 'finish' ? 'Работа записана' : 'Задача создана';
             $minutesNote = $minutes !== null && $minutes > 0 ? ' Учтено ' . $minutes . ' мин.' : '';
+            $taskKey = is_array($readBack) ? trim((string)($readBack['task_key'] ?? '')) : '';
+            if ($taskKey === '') {
+                $taskKey = $taskPublicId;
+            }
             if ($readBack === null) {
                 $text = $prefix . '.' . $minutesNote . ' Запись создана, но карточка сейчас недоступна. Проверьте доступ в CRM.';
             } elseif ($link !== null) {
-                $text = $prefix . ':' . $minutesNote . ' ' . $link;
+                $text = $prefix . ':' . $minutesNote . ' ' . ($taskKey !== '' ? $taskKey . ' — ' . $link : $link);
             } else {
-                $text = $prefix . '.' . $minutesNote . ' Ссылка недоступна: администратор не настроил публичный адрес CRM.';
+                $text = $prefix . '.' . $minutesNote . ($taskKey !== '' ? ' ' . $taskKey . '.' : '') . ' Ссылка недоступна: администратор не настроил публичный адрес CRM.';
             }
             if ($collectingUntil !== null) {
                 $text .= $window < 60
@@ -1093,7 +1092,7 @@ final class MenuService
         $menuKeyboard = $this->menuKeyboardFor($menu);
         if (!$available) {
             if (in_array($state, ['waiting_new', 'waiting_finish'], true)) {
-                return ['reply' => 'Файл получил, но прикрепление файлов пока недоступно. Напишите текст задачи — файл можно добавить в карточке CRM.', 'keyboard' => $state === 'idle' ? $menuKeyboard : [[['text' => 'Отмена']]], 'state' => $state, 'result' => 'file_unsupported_waiting'];
+                return ['reply' => 'Файл получил, но прикрепление файлов пока недоступно. Напишите текст задачи — файл можно добавить в карточке CRM.', 'keyboard' => $step === 'text' ? $this->draftKeyboard() : ($step === 'draft' ? $this->draftKeyboard() : [[['text' => 'Отмена']]]), 'state' => $state, 'result' => 'file_unsupported_waiting'];
             }
             return ['reply' => 'Файл не прикреплён. Откройте нужную задачу в CRM или выберите пункт меню.', 'keyboard' => $menuKeyboard, 'state' => $state === 'closed' ? 'closed' : 'idle', 'result' => 'file_unsupported'];
         }
@@ -1157,12 +1156,18 @@ final class MenuService
                 ];
             }
             $mode = $state === 'waiting_finish' ? 'finish' : 'new';
-            $prompt = $mode === 'finish'
-                ? 'Файл получил. Теперь напишите текст выполненной работы — прикреплю после создания.'
-                : 'Файл получил. Теперь напишите текст задачи — прикреплю после создания.';
+            if ($step === 'draft') {
+                $prompt = $mode === 'finish'
+                    ? 'Файл получил. Прикреплю его к работе. Можно написать ещё, что нужно добавить, или нажмите «Завершить».'
+                    : 'Файл получил. Прикреплю его к задаче. Можно написать ещё, что нужно добавить в заявку, или нажмите «Завершить».';
+            } else {
+                $prompt = $mode === 'finish'
+                    ? 'Файл получил. Теперь напишите текст выполненной работы — прикреплю после создания.'
+                    : 'Файл получил. Теперь напишите текст задачи — прикреплю после создания.';
+            }
             return [
                 'reply' => $prompt,
-                'keyboard' => $step === 'text' ? [[['text' => 'Отмена']]] : [[['text' => 'Отмена']]],
+                'keyboard' => $this->draftKeyboard(),
                 'state' => $state,
                 'result' => 'file_reserved',
                 'file_reserved' => true,
@@ -1213,6 +1218,134 @@ final class MenuService
             $rows[] = self::MENU_FINISH;
         }
         return array_map(static fn(array $button): array => [$button], $rows);
+    }
+
+    private function draftKeyboard(): array
+    {
+        return [[['text' => 'Завершить'], ['text' => 'Отмена']]];
+    }
+
+    private function selectionPrompt(string $mode): string
+    {
+        return $mode === 'finish'
+            ? 'Напишите текст выполненной работы. Можно отправить несколько сообщений — они попадут в одну работу. Когда закончите, нажмите «Завершить».'
+            : 'Напишите текст задачи. Можно отправить несколько сообщений — они попадут в одну задачу. Когда закончите, нажмите «Завершить».';
+    }
+
+    private function draftPromptText(string $mode): string
+    {
+        return $mode === 'finish'
+            ? 'Добавил в работу. Можно написать ещё, что нужно добавить, или нажмите «Завершить».'
+            : 'Добавил в задачу. Можно написать ещё, что нужно добавить в заявку, или нажмите «Завершить».';
+    }
+
+    private function matchFinishCommand(string $normalized): bool
+    {
+        return in_array($normalized, ['завершить', 'готово', 'закончить', 'finish', 'done', 'выполнено'], true);
+    }
+
+    private function handleDraftMessage(
+        int $organizationId,
+        array $config,
+        array $menu,
+        array $binding,
+        array $actor,
+        array $dialog,
+        string $mode,
+        array $profile,
+        string $text,
+        bool $newEnabled,
+        bool $finishEnabled
+    ): array {
+        $dialogState = (string)$dialog['state'];
+        $draft = $this->readDraft($organizationId, $dialog);
+        if ($draft === null) {
+            $this->dialogs->update($organizationId, (int)$dialog['id'], [
+                'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
+                'encrypted_draft' => null,
+            ]);
+            $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], 'draft_lost');
+            return ['reply' => 'Черновик потерян. Выберите пункт меню заново.', 'keyboard' => $this->menuKeyboard($newEnabled, $finishEnabled), 'state' => 'idle', 'result' => 'draft_lost'];
+        }
+        $normalized = mb_strtolower(trim($text));
+        if ($normalized === '') {
+            return ['reply' => 'Пустое сообщение. Напишите, что добавить, или нажмите «Завершить».', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'empty'];
+        }
+        if (in_array($normalized, ['отмена', 'cancel', '/cancel'], true)) {
+            $this->dialogs->update($organizationId, (int)$dialog['id'], [
+                'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
+                'encrypted_draft' => null,
+            ]);
+            $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], 'cancelled');
+            return ['reply' => 'Запись отменена.', 'keyboard' => null, 'state' => 'idle', 'result' => 'cancelled'];
+        }
+        if ($this->matchFinishCommand($normalized)) {
+            return $this->finalizeDraft($organizationId, $config, $menu, $binding, $actor, $dialog, $mode, $profile, $draft, $newEnabled, $finishEnabled);
+        }
+        if (in_array($normalized, ['меню', 'menu', 'приветствие', 'start', 'начать', '/start'], true)) {
+            return ['reply' => 'Сначала завершите текущую запись кнопкой «Завершить» или отмените её кнопкой «Отмена».', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'draft_active'];
+        }
+        $chunk = trim($text);
+        $body = (string)($draft['body'] ?? '');
+        $nextBody = $body === '' ? $chunk : $body . "\n\n" . $chunk;
+        if (mb_strlen($nextBody) > 65000) {
+            return ['reply' => 'Описание достигло максимальной длины. Нажмите «Завершить» или напишите «Отмена».', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'draft_too_long'];
+        }
+        $draft['body'] = $nextBody;
+        $draft['mode'] = $mode;
+        $draft['messages_count'] = max(1, (int)($draft['messages_count'] ?? 0)) + 1;
+        unset($draft['minutes'], $draft['review_code'], $draft['logged_at']);
+        $waitSeconds = max(300, min(3600, ((int)($menu['wait_minutes'] ?? 15)) * 60));
+        $this->dialogs->update($organizationId, (int)$dialog['id'], [
+            'step' => 'draft',
+            'step_revision' => (int)($dialog['step_revision'] ?? 0) + 1,
+            'expires_at' => gmdate('Y-m-d H:i:s', time() + $waitSeconds),
+            'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
+        ]);
+        return ['reply' => $this->draftPromptText($mode), 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'draft_appended'];
+    }
+
+    private function finalizeDraft(
+        int $organizationId,
+        array $config,
+        array $menu,
+        array $binding,
+        array $actor,
+        array $dialog,
+        string $mode,
+        array $profile,
+        array $draft,
+        bool $newEnabled,
+        bool $finishEnabled
+    ): array {
+        $dialogState = (string)$dialog['state'];
+        $title = trim((string)($draft['title'] ?? ''));
+        if ($title === '') {
+            return ['reply' => 'Пока нечего сохранять. Напишите текст записи, затем нажмите «Завершить».', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'draft_empty'];
+        }
+        $timeMode = (string)($profile['time_mode'] ?? 'off');
+        if ($mode === 'finish' && in_array($timeMode, ['optional', 'required'], true)) {
+            $worklogOk = $this->worklogAvailableForFinish($actor);
+            if (!$worklogOk && $timeMode === 'required') {
+                return ['reply' => $this->worklogUnavailableReply(true), 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'time_unavailable'];
+            }
+            $draft['time_unavailable'] = !$worklogOk;
+            unset($draft['minutes'], $draft['review_code'], $draft['logged_at']);
+            $this->dialogs->update($organizationId, (int)$dialog['id'], [
+                'step' => 'minutes',
+                'step_revision' => (int)($dialog['step_revision'] ?? 0) + 1,
+                'encrypted_draft' => $this->crypto->encrypt($organizationId, json_encode($draft, JSON_UNESCAPED_UNICODE)),
+            ]);
+            return ['reply' => $this->minutesPrompt($timeMode, $worklogOk), 'keyboard' => $timeMode === 'optional'
+                ? [[['text' => 'Без времени']], [['text' => 'Отмена']]]
+                : [[['text' => 'Отмена']]], 'state' => $dialogState, 'result' => $worklogOk ? 'awaiting_minutes' : 'awaiting_minutes_unavailable'];
+        }
+        if (!empty($profile['review'])) {
+            $draft['mode'] = $mode;
+            unset($draft['review_code']);
+            return $this->enterReview($organizationId, $config, $dialog, $profile, $draft, $dialogState, $actor);
+        }
+        return $this->createTask($organizationId, $config, $binding, $actor, $dialog, $profile, $title, (string)($draft['body'] ?? ''), $mode, null, $menu);
     }
 
     private function matchSelection(string $text, bool $newEnabled, bool $finishEnabled): ?string
