@@ -75,7 +75,7 @@ final class PartnerSoapClient
         if ($subject === '') {
             $subject = 'TropaTT';
         }
-        if (mb_strlen($subject) > 150 || mb_strlen($body) > 500) {
+        if (mb_strlen($subject, 'UTF-8') > 150 || mb_strlen($body, 'UTF-8') > 500) {
             throw new ConnectApiException('message_too_long');
         }
         $recipients = [[$recipientUserId, $lineId]];
@@ -203,7 +203,7 @@ final class PartnerSoapClient
         if ($fault !== null) {
             $reason = $xpath->query('.//*[local-name()="Text"]', $fault)->item(0);
             $message = $reason instanceof \DOMNode ? trim((string)$reason->textContent) : 'soap_fault';
-            throw new ConnectApiException(mb_substr($message, 0, 120));
+            throw new ConnectApiException(mb_substr($message, 0, 120, 'UTF-8'));
         }
         $return = $xpath->query('//*[local-name()="return"]')->item(0);
         if (!$return instanceof \DOMElement) {
@@ -225,7 +225,7 @@ final class PartnerSoapClient
         $code = strtoupper((string)($out['ResultCode'] ?? ''));
         if ($code !== '' && $code !== 'SUCCESS') {
             $message = is_string($out['ResultMessage'] ?? null) ? $out['ResultMessage'] : strtolower($code);
-            throw new ConnectApiException(mb_substr($message, 0, 120));
+            throw new ConnectApiException(mb_substr($message, 0, 120, 'UTF-8'));
         }
         return $out;
     }

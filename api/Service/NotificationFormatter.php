@@ -247,7 +247,7 @@ final class NotificationFormatter
                     if (!$item['shrink']) {
                         continue;
                     }
-                    $length = function_exists('grapheme_strlen') ? (int)(grapheme_strlen($item['value']) ?? mb_strlen($item['value'])) : mb_strlen($item['value']);
+                    $length = function_exists('grapheme_strlen') ? (int)(grapheme_strlen($item['value']) ?? mb_strlen($item['value'], 'UTF-8')) : mb_strlen($item['value'], 'UTF-8');
                     if ($length > 1 && $length > $bestLen) {
                         $bestLen = $length;
                         $best = $index;
@@ -257,10 +257,10 @@ final class NotificationFormatter
                     return ['text' => '', 'lines' => []];
                 }
                 $current = $entries[$best]['value'];
-                $length = function_exists('grapheme_strlen') ? (int)(grapheme_strlen($current) ?? mb_strlen($current)) : mb_strlen($current);
+                $length = function_exists('grapheme_strlen') ? (int)(grapheme_strlen($current) ?? mb_strlen($current, 'UTF-8')) : mb_strlen($current, 'UTF-8');
                 $target = max(1, (int)floor($length * 0.75));
                 $entries[$best]['value'] = $target <= 1
-                    ? (function_exists('grapheme_substr') ? (string)grapheme_substr($current, 0, 1) . '…' : mb_substr($current, 0, 1) . '…')
+                    ? (function_exists('grapheme_substr') ? (string)grapheme_substr($current, 0, 1) . '…' : mb_substr($current, 0, 1, 'UTF-8') . '…')
                     : self::truncate($current, $target);
                 $text = $assemble($entries);
             }
@@ -302,8 +302,8 @@ final class NotificationFormatter
         if (preg_match_all('/\X/u', $value, $clusters) && isset($clusters[0]) && count($clusters[0]) > $maxGraphemes) {
             return rtrim(implode('', array_slice($clusters[0], 0, $maxGraphemes - 1))) . '…';
         }
-        if (mb_strlen($value) > $maxGraphemes) {
-            return rtrim(mb_substr($value, 0, $maxGraphemes - 1)) . '…';
+        if (mb_strlen($value, 'UTF-8') > $maxGraphemes) {
+            return rtrim(mb_substr($value, 0, $maxGraphemes - 1, 'UTF-8')) . '…';
         }
         return $value;
     }

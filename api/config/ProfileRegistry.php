@@ -169,12 +169,12 @@ final class ProfileRegistry
                 'kind' => 'local',
                 'transport' => in_array(($profile['transport'] ?? ''), ['rest', 'soap_partner'], true)
                     ? (string)$profile['transport'] : 'rest',
-                'label' => mb_substr(trim((string)($profile['label'] ?? $id)), 0, 120),
+                'label' => mb_substr(trim((string)($profile['label'] ?? $id)), 0, 120, 'UTF-8'),
                 'api_base' => $base,
                 'file_base' => $fileBase,
-                'file_path_prefix' => mb_substr(trim((string)($profile['file_path_prefix'] ?? '/partner/api/v1/download/service/')), 0, 200),
+                'file_path_prefix' => mb_substr(trim((string)($profile['file_path_prefix'] ?? '/partner/api/v1/download/service/')), 0, 200, 'UTF-8'),
                 'file_auth' => in_array(($profile['file_auth'] ?? ''), ['basic', 'none'], true) ? (string)$profile['file_auth'] : 'none',
-                'instance_id' => mb_substr(trim((string)($profile['instance_id'] ?? $id)), 0, 64),
+                'instance_id' => mb_substr(trim((string)($profile['instance_id'] ?? $id)), 0, 64, 'UTF-8'),
                 'capabilities' => $capabilities,
                 'quota' => [
                     'per_second' => max(1, (int)($profile['quota']['per_second'] ?? 20)),
@@ -224,8 +224,8 @@ final class ProfileRegistry
         if ($label === '') {
             $label = '1С-Коннект · свой сервер';
         }
-        if (mb_strlen($label) > 120) {
-            $label = mb_substr($label, 0, 120);
+        if (mb_strlen($label, 'UTF-8') > 120) {
+            $label = mb_substr($label, 0, 120, 'UTF-8');
         }
         $transport = (string)($input['transport'] ?? 'rest');
         if (!in_array($transport, ['rest', 'soap_partner'], true)) {

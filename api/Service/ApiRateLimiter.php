@@ -109,7 +109,7 @@ final class ApiRateLimiter
                     ->execute([
                         'org' => $organizationId,
                         'fingerprint' => $fingerprint,
-                        'instance' => mb_substr($instanceId, 0, 64),
+                        'instance' => mb_substr($instanceId, 0, 64, 'UTF-8'),
                         'second' => $now,
                         'scope' => $scope,
                         'now' => gmdate('Y-m-d H:i:s'),
@@ -138,7 +138,7 @@ final class ApiRateLimiter
         $stmt = $this->pdo->prepare('SELECT COALESCE(SUM(used), 0) FROM mod_crm_one_c_connect_rate_buckets
             WHERE account_fingerprint = :fingerprint AND instance_id = :instance
               AND bucket_second >= :from AND bucket_second <= :to');
-        $stmt->execute(['fingerprint' => $fingerprint, 'instance' => mb_substr($instanceId, 0, 64), 'from' => $from, 'to' => $to]);
+        $stmt->execute(['fingerprint' => $fingerprint, 'instance' => mb_substr($instanceId, 0, 64, 'UTF-8'), 'from' => $from, 'to' => $to]);
         return (int)$stmt->fetchColumn();
     }
 

@@ -345,7 +345,7 @@ final class ConfigService
         $flagsJson = json_encode($flags, JSON_UNESCAPED_UNICODE);
         $notificationsJson = json_encode($effectiveNotifications, JSON_UNESCAPED_UNICODE);
         $login = trim((string)($input['login'] ?? ''));
-        if ($login === '' || mb_strlen($login) > 255) {
+        if ($login === '' || mb_strlen($login, 'UTF-8') > 255) {
             return ['ok' => false, 'error' => 'invalid_login'];
         }
         $password = (string)($input['password'] ?? '');
@@ -600,7 +600,7 @@ final class ConfigService
                 }
                 $lines[$id] = [
                     'line_id' => $id,
-                    'title' => mb_substr(trim((string)($line['title'] ?? $line['name'] ?? '')), 0, 120),
+                    'title' => mb_substr(trim((string)($line['title'] ?? $line['name'] ?? '')), 0, 120, 'UTF-8'),
                 ];
             }
             $specialists = [];

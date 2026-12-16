@@ -632,7 +632,7 @@ final class OneCConnectApiController extends BaseController
         }
         $input = $this->request()->allInput();
         $kind = (string)($input['kind'] ?? 'project');
-        $q = trim(mb_substr((string)($input['q'] ?? ''), 0, 100));
+        $q = trim(mb_substr((string)($input['q'] ?? ''), 0, 100, 'UTF-8'));
         $page = max(1, (int)($input['page'] ?? 1));
         $limit = min(50, max(1, (int)($input['limit'] ?? 20)));
         $options = [];
@@ -1088,7 +1088,7 @@ final class OneCConnectApiController extends BaseController
         $projects = $this->container->get('service.project')->list([
             'limit' => min(50, max(1, (int)($input['limit'] ?? 50))),
             'page' => max(1, (int)($input['page'] ?? 1)),
-            'search' => mb_substr((string)($input['q'] ?? ''), 0, 100),
+            'search' => mb_substr((string)($input['q'] ?? ''), 0, 100, 'UTF-8'),
             'sort' => 'title',
             'order' => 'ASC',
         ], $this->actor());
@@ -1486,7 +1486,7 @@ final class OneCConnectApiController extends BaseController
             }
             $fixedTitle = trim((string)($text['fixed_title'] ?? ''));
             if ($textMode === 'fixed_title') {
-                if ($fixedTitle === '' || mb_strlen($fixedTitle) > 255) {
+                if ($fixedTitle === '' || mb_strlen($fixedTitle, 'UTF-8') > 255) {
                     return $this->mt('invalid_menu_fixed_title', 'Укажите заголовок для режима «Фиксированный заголовок» (до 255 символов).');
                 }
             } else {

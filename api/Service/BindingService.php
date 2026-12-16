@@ -31,7 +31,7 @@ final class BindingService
         if (!in_array($state, ['all', 'unbound', 'active', 'paused'], true)) {
             $state = 'all';
         }
-        return $this->bindings->employees($organizationId, trim(mb_substr($q, 0, 100)), $state, $page, min(50, max(1, $limit)));
+        return $this->bindings->employees($organizationId, trim(mb_substr($q, 0, 100, 'UTF-8')), $state, $page, min(50, max(1, $limit)));
     }
 
     /**
@@ -78,7 +78,7 @@ final class BindingService
         $normalizedEmail = $local . '@' . strtolower($domain);
         $duplicates = $this->pdo->prepare('SELECT COUNT(*) FROM users u JOIN organization_memberships om ON om.user_id = u.id
             WHERE om.organization_id = :org AND LOWER(u.email) = :email AND u.deleted_at IS NULL AND u.is_active = 1');
-        $duplicates->execute(['org' => $organizationId, 'email' => mb_strtolower($normalizedEmail)]);
+        $duplicates->execute(['org' => $organizationId, 'email' => mb_strtolower($normalizedEmail, 'UTF-8')]);
         if ((int)$duplicates->fetchColumn() > 1) {
             return ['ok' => true, 'result' => 'manual_only', 'reason' => 'email_shared'];
         }
@@ -239,7 +239,7 @@ final class BindingService
                 ], static fn(string $part): bool => $part !== '');
                 $displayName = implode(' ', $parts);
             }
-            $login = mb_substr(trim((string)($row['login'] ?? '')), 0, 120);
+            $login = mb_substr(trim((string)($row['login'] ?? '')), 0, 120, 'UTF-8');
             if ($displayName === '') {
                 $displayName = $login;
             }
@@ -248,14 +248,14 @@ final class BindingService
             }
             $seen[$connectId] = true;
             if (isset($bound[$connectId])) {
-                $occupied[] = ['display_name' => mb_substr($displayName, 0, 200)] + $bound[$connectId];
+                $occupied[] = ['display_name' => mb_substr($displayName, 0, 200, 'UTF-8')] + $bound[$connectId];
                 continue;
             }
             $items[] = [
                 'connect_user_id' => $connectId,
-                'display_name' => mb_substr($displayName, 0, 200),
+                'display_name' => mb_substr($displayName, 0, 200, 'UTF-8'),
                 'login' => $login,
-                'email' => mb_substr(trim((string)($row['email'] ?? '')), 0, 190),
+                'email' => mb_substr(trim((string)($row['email'] ?? '')), 0, 190, 'UTF-8'),
             ];
         }
         usort($items, static function (array $a, array $b): int {
@@ -305,7 +305,7 @@ final class BindingService
         if ($this->bindings->getByConnectUser($organizationId, $connectId) !== null) {
             return ['ok' => false, 'error' => 'connect_id_already_bound'];
         }
-        $label = mb_substr(trim((string)($input['connect_label'] ?? '')), 0, 255);
+        $label = mb_substr(trim((string)($input['connect_label'] ?? '')), 0, 255, 'UTF-8');
         $publicId = 'cbind_' . bin2hex(random_bytes(10));
         $verifiedAt = $this->verifyPair($organizationId, $config, $connectId) ? gmdate('Y-m-d H:i:s') : null;
 
@@ -383,7 +383,7 @@ final class BindingService
             }
         }
         if (array_key_exists('connect_label', $input)) {
-            $set['connect_label'] = mb_substr(trim((string)$input['connect_label']), 0, 255);
+            $set['connect_label'] = mb_substr(trim((string)$input['connect_label']), 0, 255, 'UTF-8');
         }
         if (array_key_exists('connect_user_id', $input)) {
             $newId = $this->normalizeConnectId((string)$input['connect_user_id']);

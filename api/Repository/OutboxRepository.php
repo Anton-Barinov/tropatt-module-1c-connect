@@ -119,7 +119,7 @@ final class OutboxRepository
             WHERE id = :id AND claim_token = :token");
         $stmt->execute([
             'available' => gmdate('Y-m-d H:i:s', time() + max(1, $delaySeconds)),
-            'reason' => mb_substr($reason, 0, 64),
+            'reason' => mb_substr($reason, 0, 64, 'UTF-8'),
             'now' => gmdate('Y-m-d H:i:s'),
             'id' => $id,
             'token' => $token,
@@ -133,7 +133,7 @@ final class OutboxRepository
             WHERE id = :id AND claim_token = :token");
         $stmt->execute([
             'state' => $state,
-            'reason' => mb_substr($reason, 0, 64),
+            'reason' => mb_substr($reason, 0, 64, 'UTF-8'),
             'now' => gmdate('Y-m-d H:i:s'),
             'id' => $id,
             'token' => $token,

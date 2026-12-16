@@ -25,7 +25,7 @@ final class BindingRepository
         $params = ['org_filter' => $organizationId, 'org_join' => $organizationId];
         if ($q !== '') {
             $where[] = '(u.full_name LIKE :q_name OR u.login LIKE :q_login)';
-            $like = '%' . str_replace(['%', '_'], ['\\%', '\\_'], mb_substr($q, 0, 100)) . '%';
+            $like = '%' . str_replace(['%', '_'], ['\\%', '\\_'], mb_substr($q, 0, 100, 'UTF-8')) . '%';
             $params['q_name'] = $like;
             $params['q_login'] = $like;
         }

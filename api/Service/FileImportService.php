@@ -121,10 +121,10 @@ final class FileImportService
         }
         $descriptor = $this->crypto->encrypt($organizationId, json_encode([
             'file_id' => $fileId,
-            'file_name' => mb_substr($name, 0, 180),
+            'file_name' => mb_substr($name, 0, 180, 'UTF-8'),
             'file_size' => $size,
             'url' => $url,
-            'comment' => isset($file['comment']) ? mb_substr((string)$file['comment'], 0, 500) : null,
+            'comment' => isset($file['comment']) ? mb_substr((string)$file['comment'], 0, 500, 'UTF-8') : null,
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}');
         $now = gmdate('Y-m-d H:i:s');
         try {
@@ -395,7 +395,7 @@ final class FileImportService
             WHERE organization_id = :org AND dialog_id = :dialog AND task_public_id IS NULL
               AND state IN ('reserved', 'downloading')");
         $stmt->execute([
-            'reason' => mb_substr($reason, 0, 64),
+            'reason' => mb_substr($reason, 0, 64, 'UTF-8'),
             'now' => gmdate('Y-m-d H:i:s'),
             'org' => $organizationId,
             'dialog' => $dialogId,
@@ -416,7 +416,7 @@ final class FileImportService
             SET state = 'reserved', reason = :reason, attempts = attempts + 1, available_at = :available,
                 claim_token = NULL, claim_until = NULL, updated_at = :now
             WHERE id = :id")->execute([
-                'reason' => mb_substr($reason, 0, 64),
+                'reason' => mb_substr($reason, 0, 64, 'UTF-8'),
                 'available' => gmdate('Y-m-d H:i:s', time() + max(1, $delaySeconds)),
                 'now' => gmdate('Y-m-d H:i:s'),
                 'id' => $importId,
@@ -429,7 +429,7 @@ final class FileImportService
             SET state = 'failed', reason = :reason, attempts = attempts + 1,
                 claim_token = NULL, claim_until = NULL, encrypted_descriptor = NULL, updated_at = :now
             WHERE id = :id")->execute([
-                'reason' => mb_substr($reason, 0, 64),
+                'reason' => mb_substr($reason, 0, 64, 'UTF-8'),
                 'now' => gmdate('Y-m-d H:i:s'),
                 'id' => $importId,
             ]);

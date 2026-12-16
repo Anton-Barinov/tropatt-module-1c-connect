@@ -202,7 +202,7 @@ final class MenuService
             }
             return $this->handleDraftMessage($organizationId, $config, $menu, $binding, $actor, $dialog, $mode, $profile, $text, $newEnabled, $finishEnabled);
         }
-        if ($waitingMode && $step === 'text' && $this->matchFinishCommand(mb_strtolower(trim($text)))) {
+        if ($waitingMode && $step === 'text' && $this->matchFinishCommand(mb_strtolower(trim($text), 'UTF-8'))) {
             return ['reply' => $this->selectionPrompt($mode), 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'finish_needs_content'];
         }
 
@@ -325,7 +325,7 @@ final class MenuService
 
         // A disabled command typed directly must not become task text.
         if (in_array($dialogState, ['waiting_new', 'waiting_finish'], true)) {
-            $rawCommand = mb_strtolower(trim($text));
+            $rawCommand = mb_strtolower(trim($text), 'UTF-8');
             $isDisabledNew = !$newEnabled && in_array($rawCommand, ['1', 'задача'], true);
             $isDisabledFinish = !$finishEnabled && in_array($rawCommand, ['2', 'работа'], true);
             if ($isDisabledNew || $isDisabledFinish) {
@@ -474,10 +474,10 @@ final class MenuService
             $this->dialogs->update($organizationId, (int)$dialog['id'], ['state' => 'idle', 'step' => 'none', 'encrypted_draft' => null]);
             return ['reply' => 'Черновик потерян. Выберите пункт меню заново.', 'keyboard' => $this->menuKeyboard($newEnabled, $finishEnabled), 'state' => 'idle', 'result' => 'draft_lost'];
         }
-        $finishCommand = $this->matchFinishCommand(mb_strtolower(trim($text)));
+        $finishCommand = $this->matchFinishCommand(mb_strtolower(trim($text), 'UTF-8'));
         if ($step === 'project') {
             $rawText = $this->stripTextPrefix($text);
-            $normalized = mb_strtolower(trim($rawText));
+            $normalized = mb_strtolower(trim($rawText), 'UTF-8');
             if ($finishCommand) {
                 return ['reply' => 'Сначала выберите проект из списка или нажмите «Отмена».', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'finish_needs_project'];
             }
@@ -539,8 +539,8 @@ final class MenuService
             $options = $this->paginateChoices($all, $page, $query, 'П', $allowNone);
             $matches = [];
             foreach ($options as $option) {
-                if (mb_strtolower((string)$option['code']) === $normalized
-                    || mb_strtolower((string)$option['title']) === $normalized) {
+                if (mb_strtolower((string)$option['code'], 'UTF-8') === $normalized
+                    || mb_strtolower((string)$option['title'], 'UTF-8') === $normalized) {
                     $matches[] = $option;
                 }
             }
@@ -594,7 +594,7 @@ final class MenuService
         }
         if ($step === 'assignee') {
             $rawText = $this->stripTextPrefix($text);
-            $normalized = mb_strtolower(trim($rawText));
+            $normalized = mb_strtolower(trim($rawText), 'UTF-8');
             if ($finishCommand) {
                 return ['reply' => 'Сначала выберите исполнителя из списка или нажмите «Отмена».', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'finish_needs_assignee'];
             }
@@ -648,8 +648,8 @@ final class MenuService
             $options = $this->paginateChoices($all, $page, $query, 'И', false);
             $matches = [];
             foreach ($options as $option) {
-                if (mb_strtolower((string)$option['code']) === $normalized
-                    || mb_strtolower((string)$option['title']) === $normalized) {
+                if (mb_strtolower((string)$option['code'], 'UTF-8') === $normalized
+                    || mb_strtolower((string)$option['title'], 'UTF-8') === $normalized) {
                     $matches[] = $option;
                 }
             }
@@ -680,7 +680,7 @@ final class MenuService
                 return ['reply' => 'Сначала напишите заголовок (одна строка до 255 символов).', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'finish_needs_title'];
             }
             $title = trim(preg_replace('/\s+/u', ' ', $this->stripTextPrefix($text)) ?? $text);
-            if ($title === '' || mb_strlen($title) > 255) {
+            if ($title === '' || mb_strlen($title, 'UTF-8') > 255) {
                 return ['reply' => 'Заголовок должен быть от 1 до 255 символов. Напишите заголовок ещё раз.', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'invalid_title'];
             }
             $draft['title'] = $title;
@@ -696,10 +696,10 @@ final class MenuService
             $body = $this->stripTextPrefix($text);
             if ($finishCommand) {
                 $body = '';
-            } elseif (mb_strtolower(trim($body)) === 'пропустить') {
+            } elseif (mb_strtolower(trim($body), 'UTF-8') === 'пропустить') {
                 $body = '';
             }
-            if (mb_strlen($body) > 65000) {
+            if (mb_strlen($body, 'UTF-8') > 65000) {
                 return ['reply' => 'Описание слишком длинное. Сократите текст.', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'body_too_long'];
             }
             $draft['body'] = $body;
@@ -719,7 +719,7 @@ final class MenuService
             return ['reply' => $this->draftPromptText($mode), 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'draft_started'];
         }
         if ($step === 'minutes') {
-            $normalized = mb_strtolower(trim($this->stripTextPrefix($text)));
+            $normalized = mb_strtolower(trim($this->stripTextPrefix($text)), 'UTF-8');
             $timeMode = (string)($profile['time_mode'] ?? 'off');
             $worklogOk = $this->worklogAvailableForFinish($actor);
             if ($this->matchFinishCommand($normalized)) {
@@ -761,7 +761,7 @@ final class MenuService
         }
         if ($step === 'review') {
             $plain = trim($text);
-            if (in_array(mb_strtolower($plain), ['назад', 'back'], true)) {
+            if (in_array(mb_strtolower($plain, 'UTF-8'), ['назад', 'back'], true)) {
                 unset($draft['review_code'], $draft['logged_at'], $draft['minutes']);
                 $waitSeconds = max(300, min(3600, ((int)($menu['wait_minutes'] ?? 15)) * 60));
                 $this->dialogs->update($organizationId, (int)$dialog['id'], [
@@ -773,7 +773,7 @@ final class MenuService
                 return ['reply' => $this->draftPromptText($mode), 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'review_back'];
             }
             $code = (string)($draft['review_code'] ?? '');
-            $accept = $plain === $code || mb_strtolower($plain) === mb_strtolower('Создать ' . $code);
+            $accept = $plain === $code || mb_strtolower($plain, 'UTF-8') === mb_strtolower('Создать ' . $code, 'UTF-8');
             if (!$accept) {
                 return ['reply' => 'Подтвердите создание кнопкой «Создать ' . $code . '» или напишите этот код. Отмена — отменить.', 'keyboard' => [[['id' => $code, 'text' => 'Создать ' . $code]], [['text' => 'Назад'], ['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'review_pending'];
             }
@@ -850,7 +850,7 @@ final class MenuService
             . 'Статус: ' . $status . "\n"
             . 'Приоритет: ' . (string)($profile['priority'] ?? 'normal') . "\n"
             . 'Заголовок: ' . $draft['title'] . "\n"
-            . 'Описание: ' . mb_strlen((string)($draft['body'] ?? '')) . " символов\n"
+            . 'Описание: ' . mb_strlen((string)($draft['body'] ?? ''), 'UTF-8') . " символов\n"
             . 'Файлы: ' . $filesCount . "\n"
             . 'Время: ' . $timeLine . "\n"
             . 'Создать ' . $code;
@@ -1267,7 +1267,7 @@ final class MenuService
             $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], 'draft_lost');
             return ['reply' => 'Черновик потерян. Выберите пункт меню заново.', 'keyboard' => $this->menuKeyboard($newEnabled, $finishEnabled), 'state' => 'idle', 'result' => 'draft_lost'];
         }
-        $normalized = mb_strtolower(trim($text));
+        $normalized = mb_strtolower(trim($text), 'UTF-8');
         if ($normalized === '') {
             return ['reply' => 'Пустое сообщение. Напишите, что добавить, или нажмите «Завершить».', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'empty'];
         }
@@ -1288,7 +1288,7 @@ final class MenuService
         $chunk = trim($text);
         $body = (string)($draft['body'] ?? '');
         $nextBody = $body === '' ? $chunk : $body . "\n\n" . $chunk;
-        if (mb_strlen($nextBody) > 65000) {
+        if (mb_strlen($nextBody, 'UTF-8') > 65000) {
             return ['reply' => 'Описание достигло максимальной длины. Нажмите «Завершить» или напишите «Отмена».', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'draft_too_long'];
         }
         $draft['body'] = $nextBody;
@@ -1350,7 +1350,7 @@ final class MenuService
 
     private function matchSelection(string $text, bool $newEnabled, bool $finishEnabled): ?string
     {
-        $normalized = mb_strtolower(trim($text));
+        $normalized = mb_strtolower(trim($text), 'UTF-8');
         if ($normalized === '') {
             return null;
         }
@@ -1401,7 +1401,7 @@ final class MenuService
             return null;
         }
         $title = $this->limitTitle($first);
-        $body = mb_strlen($first) > 255 ? $text : $rest;
+        $body = mb_strlen($first, 'UTF-8') > 255 ? $text : $rest;
         return ['title' => $title, 'body' => $body];
     }
 
@@ -1413,8 +1413,8 @@ final class MenuService
     private function stripTextPrefix(string $text): string
     {
         $text = ltrim($text);
-        if (mb_strlen($text) >= 7 && mb_strtolower(mb_substr($text, 0, 7)) === 'текст: ') {
-            return mb_substr($text, 7);
+        if (mb_strlen($text, 'UTF-8') >= 7 && mb_strtolower(mb_substr($text, 0, 7), 'UTF-8') === 'текст: ') {
+            return mb_substr($text, 7, null, 'UTF-8');
         }
         return $text;
     }
@@ -1608,12 +1608,12 @@ final class MenuService
     /** @param array<int,array{title:string,public_id:string}> $all */
     private function filteredChoices(array $all, string $query): array
     {
-        $query = trim(mb_strtolower($query));
+        $query = trim(mb_strtolower($query, 'UTF-8'));
         if ($query === '') {
             return $all;
         }
         return array_values(array_filter($all, static function (array $item) use ($query): bool {
-            return mb_stripos($item['title'], $query) !== false || mb_stripos($item['public_id'], $query) !== false;
+            return mb_stripos($item['title'], $query, 0, 'UTF-8') !== false || mb_stripos($item['public_id'], $query, 0, 'UTF-8') !== false;
         }));
     }
 
@@ -1633,7 +1633,7 @@ final class MenuService
         $filtered = $this->filteredChoices($all, $query);
         $titleCounts = [];
         foreach ($filtered as $item) {
-            $key = mb_strtolower(trim($item['title']));
+            $key = mb_strtolower(trim($item['title']), 'UTF-8');
             $titleCounts[$key] = ($titleCounts[$key] ?? 0) + 1;
         }
         $page = max(0, $page);
@@ -1642,7 +1642,7 @@ final class MenuService
         $index = 1;
         foreach ($slice as $item) {
             $title = $item['title'];
-            if (($titleCounts[mb_strtolower(trim($title))] ?? 0) > 1) {
+            if (($titleCounts[mb_strtolower(trim($title), 'UTF-8')] ?? 0) > 1) {
                 $title .= ' · ' . $item['public_id'];
             }
             $options[] = [

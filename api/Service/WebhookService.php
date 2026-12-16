@@ -420,7 +420,7 @@ final class WebhookService
             $this->journal()->error('webhook.processing_failed', 'Не удалось обработать входящее сообщение', [
                 'message_type' => $messageType,
                 'exception' => get_class($e),
-                'code' => mb_substr((string)$e->getCode(), 0, 40),
+                'code' => mb_substr((string)$e->getCode(), 0, 40, 'UTF-8'),
             ], $organizationId);
             $fallbackDelivered = false;
             if ($userId !== '' && $authorIsUser && in_array($messageType, [1, 70], true)) {

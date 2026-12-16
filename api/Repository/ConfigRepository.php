@@ -153,7 +153,7 @@ final class ConfigRepository
             $stmt->execute([
                 'org' => $organizationId,
                 'actor' => $actorId,
-                'route' => mb_substr($route, 0, 128),
+                'route' => mb_substr($route, 0, 128, 'UTF-8'),
                 'request' => strtolower($requestId),
                 'digest' => $digest,
                 'kid' => $digestKid,
@@ -178,7 +178,7 @@ final class ConfigRepository
         $stmt->execute([
             'org' => $organizationId,
             'actor' => $actorId,
-            'route' => mb_substr($route, 0, 128),
+            'route' => mb_substr($route, 0, 128, 'UTF-8'),
             'request' => strtolower($requestId),
         ]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -196,7 +196,7 @@ final class ConfigRepository
             'now' => gmdate('Y-m-d H:i:s'),
             'org' => $organizationId,
             'actor' => $actorId,
-            'route' => mb_substr($route, 0, 128),
+            'route' => mb_substr($route, 0, 128, 'UTF-8'),
             'request' => strtolower($requestId),
         ]);
     }
@@ -256,8 +256,8 @@ final class ConfigRepository
             $stmt->execute([
                 'org' => $organizationId,
                 'corr' => $correlationId,
-                'operation' => mb_substr($operation, 0, 64),
-                'code' => mb_substr($resultCode, 0, 64),
+                'operation' => mb_substr($operation, 0, 64, 'UTF-8'),
+                'code' => mb_substr($resultCode, 0, 64, 'UTF-8'),
                 'elapsed' => max(0, $elapsedMs),
                 'now' => gmdate('Y-m-d H:i:s'),
             ]);

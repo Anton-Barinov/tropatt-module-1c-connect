@@ -209,10 +209,10 @@ final class ConnectApiClient
     {
         if ($this->isSoap()) {
             $this->soapAllowed();
-            $needle = mb_strtolower(trim($email));
+            $needle = mb_strtolower(trim($email), 'UTF-8');
             $out = [];
             foreach ($this->soap()->specialists() as $row) {
-                $mail = mb_strtolower(trim((string)($row['EMail'] ?? $row['Email'] ?? '')));
+                $mail = mb_strtolower(trim((string)($row['EMail'] ?? $row['Email'] ?? '')), 'UTF-8');
                 if ($mail !== '' && $mail === $needle) {
                     $out[] = [
                         'user_id' => (string)($row['SpecialistID'] ?? ''),

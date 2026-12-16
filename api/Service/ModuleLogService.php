@@ -77,8 +77,8 @@ final class ModuleLogService
             $entry = [
                 'ts' => gmdate('Y-m-d H:i:s'),
                 'level' => $level,
-                'event' => mb_substr(trim($event), 0, 100),
-                'message' => mb_substr($this->cleanString($message), 0, 500),
+                'event' => mb_substr(trim($event), 0, 100, 'UTF-8'),
+                'message' => mb_substr($this->cleanString($message), 0, 500, 'UTF-8'),
             ];
             if ($organizationId !== null && $organizationId > 0) {
                 $entry['org'] = $organizationId;
@@ -99,7 +99,7 @@ final class ModuleLogService
                     'ts' => $entry['ts'],
                     'level' => $level,
                     'event' => $entry['event'],
-                    'message' => mb_substr($entry['message'], 0, 200),
+                    'message' => mb_substr($entry['message'], 0, 200, 'UTF-8'),
                 ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
             }
             $this->writeLine((string)$line);
@@ -218,8 +218,8 @@ final class ModuleLogService
             $level = '';
         }
         $search = trim($search);
-        if (mb_strlen($search) > 100) {
-            $search = mb_substr($search, 0, 100);
+        if (mb_strlen($search, 'UTF-8') > 100) {
+            $search = mb_substr($search, 0, 100, 'UTF-8');
         }
         $entries = [];
         $files = [$this->activePath()];
@@ -362,7 +362,7 @@ final class ModuleLogService
                 'ts' => '',
                 'level' => 'INFO',
                 'event' => 'log.raw',
-                'message' => mb_substr($this->cleanString($line), 0, 500),
+                'message' => mb_substr($this->cleanString($line), 0, 500, 'UTF-8'),
                 'context' => [],
             ];
         }
@@ -389,7 +389,7 @@ final class ModuleLogService
             $entry['context'] ?? [],
             $entry['org'] ?? null,
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '';
-        return mb_stripos($haystack, $needle) !== false;
+        return mb_stripos($haystack, $needle, 0, 'UTF-8') !== false;
     }
 
     /** @param array<mixed> $context @return array<mixed> */
@@ -433,8 +433,8 @@ final class ModuleLogService
         if (preg_match('/^(Bearer|Basic)\s+/i', $value) === 1) {
             return '[redacted]';
         }
-        if (mb_strlen($value) > 300) {
-            return mb_substr($value, 0, 300) . '…';
+        if (mb_strlen($value, 'UTF-8') > 300) {
+            return mb_substr($value, 0, 300, 'UTF-8') . '…';
         }
         return $value;
     }
