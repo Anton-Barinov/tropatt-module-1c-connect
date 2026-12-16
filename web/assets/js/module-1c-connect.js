@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.7' };
+  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.8' };
   var BASE = '_module/crm.one-c-connect/';
   var state = {
     config: null,

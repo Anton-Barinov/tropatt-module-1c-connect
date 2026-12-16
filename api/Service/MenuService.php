@@ -203,7 +203,7 @@ final class MenuService
             return $this->handleDraftMessage($organizationId, $config, $menu, $binding, $actor, $dialog, $mode, $profile, $text, $newEnabled, $finishEnabled);
         }
         if ($waitingMode && $step === 'text' && $this->matchFinishCommand(mb_strtolower(trim($text), 'UTF-8'))) {
-            return ['reply' => $this->selectionPrompt($mode), 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'finish_needs_content'];
+            return ['reply' => $this->finishNeedsContentReply($mode), 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'finish_needs_content'];
         }
 
         $selection = $this->matchSelection($text, $newEnabled, $finishEnabled);
@@ -219,7 +219,7 @@ final class MenuService
                 'encrypted_draft' => null,
             ]);
             $this->fileImport?->cancelUnattachedForDialog($organizationId, $dialogId, 'cancelled');
-            return ['reply' => 'Запись отменена.', 'keyboard' => null, 'state' => 'idle', 'result' => 'cancelled'];
+            return $this->cancelledReply($newEnabled, $finishEnabled);
         }
         if ($selection === 'new' || $selection === 'finish') {
             $mode = $selection;
@@ -1239,6 +1239,24 @@ final class MenuService
             : 'Добавил в задачу. Можно написать ещё, что нужно добавить в заявку, или нажмите «Завершить».';
     }
 
+    private function cancelledReply(bool $newEnabled, bool $finishEnabled): array
+    {
+        $hasMenu = $newEnabled || $finishEnabled;
+        return [
+            'reply' => $hasMenu ? "Запись отменена.\n" . self::MENU_TEXT : 'Запись отменена.',
+            'keyboard' => $hasMenu ? $this->menuKeyboard($newEnabled, $finishEnabled) : null,
+            'state' => 'idle',
+            'result' => 'cancelled',
+        ];
+    }
+
+    private function finishNeedsContentReply(string $mode): string
+    {
+        return $mode === 'finish'
+            ? 'Пока нечего завершать: сначала напишите текст выполненной работы, затем нажмите «Завершить».'
+            : 'Пока нечего завершать: сначала напишите текст задачи, затем нажмите «Завершить».';
+    }
+
     private function matchFinishCommand(string $normalized): bool
     {
         return in_array($normalized, ['завершить', 'готово', 'закончить', 'finish', 'done', 'выполнено'], true);
@@ -1277,7 +1295,7 @@ final class MenuService
                 'encrypted_draft' => null,
             ]);
             $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], 'cancelled');
-            return ['reply' => 'Запись отменена.', 'keyboard' => null, 'state' => 'idle', 'result' => 'cancelled'];
+            return $this->cancelledReply($newEnabled, $finishEnabled);
         }
         if ($this->matchFinishCommand($normalized)) {
             return $this->finalizeDraft($organizationId, $config, $menu, $binding, $actor, $dialog, $mode, $profile, $draft, $newEnabled, $finishEnabled);
