@@ -380,32 +380,44 @@ final class WebhookService
                 if ($dialogId > 0) {
                     $this->dialogs->update($organizationId, $dialogId, [
                         'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
+                        'encrypted_draft' => null,
                     ]);
+                    $this->fileImport?->cancelUnattachedForDialog($organizationId, $dialogId, 'rollback');
                 }
             } else {
                 $this->pdo->commit();
             }
             $taskPublicId = (string)($processed['task_public_id'] ?? '');
             if ($taskPublicId !== '' && $this->fileImport !== null) {
-                $configForFiles = $config;
-                $configForFiles['files'] = (string)($menu['files'] ?? '{}');
-                $importResult = $this->fileImport->processForTask(
-                    $organizationId,
-                    $dialogId,
-                    $taskPublicId,
-                    (int)($binding['user_id'] ?? 0),
-                    is_array($actor) ? $actor : [],
-                    $configForFiles,
-                    isset($processed['generation']) ? (int)$processed['generation'] : null
-                );
-                if ((int)$importResult['attached'] + (int)$importResult['failed'] > 0) {
-                    $keyStmt = $this->pdo->prepare('SELECT task_key FROM tasks WHERE organization_id = :org AND public_id = :public LIMIT 1');
-                    $keyStmt->execute(['org' => $organizationId, 'public' => $taskPublicId]);
-                    $taskKey = (string)($keyStmt->fetchColumn() ?: $taskPublicId);
-                    $summary = $this->fileImport->summaryText($taskKey, $importResult);
-                    if ($summary !== '') {
-                        $reply = trim((string)$reply . "\n" . $summary);
+                try {
+                    $configForFiles = $config;
+                    $configForFiles['files'] = (string)($menu['files'] ?? '{}');
+                    $importResult = $this->fileImport->processForTask(
+                        $organizationId,
+                        $dialogId,
+                        $taskPublicId,
+                        (int)($binding['user_id'] ?? 0),
+                        is_array($actor) ? $actor : [],
+                        $configForFiles,
+                        isset($processed['generation']) ? (int)$processed['generation'] : null
+                    );
+                    if ((int)$importResult['attached'] + (int)$importResult['failed'] > 0) {
+                        $keyStmt = $this->pdo->prepare('SELECT task_key FROM tasks WHERE organization_id = :org AND public_id = :public LIMIT 1');
+                        $keyStmt->execute(['org' => $organizationId, 'public' => $taskPublicId]);
+                        $taskKey = (string)($keyStmt->fetchColumn() ?: $taskPublicId);
+                        $summary = $this->fileImport->summaryText($taskKey, $importResult);
+                        if ($summary !== '') {
+                            $reply = trim((string)$reply . "\n" . $summary);
+                        }
                     }
+                } catch (\Throwable $fileError) {
+                    // The task is already committed: never turn an attachment
+                    // failure into a failed webhook that invites a duplicate.
+                    $this->journal()->error('webhook.file_attach_failed', 'Не удалось обработать файлы после создания записи', [
+                        'task_public_id' => $taskPublicId,
+                        'exception' => get_class($fileError),
+                    ], $organizationId);
+                    $reply = trim((string)$reply . "\nФайлы не удалось прикрепить автоматически. Добавьте их в карточке задачи.");
                 }
             }
         } catch (\Throwable $e) {
@@ -492,8 +504,10 @@ final class WebhookService
             for ($attempt = 1; $attempt <= 2; $attempt++) {
                 $response = $client->reply((string)$config['line_id'], $userId, (string)$config['bot_author_id'], $text, $keyboard);
                 $body = strtolower((string)$response->body);
-                $keyboardRejected = $keyboard !== null && in_array($response->status, [400, 422], true)
-                    && (str_contains($body, 'keyboard') || str_contains($body, 'button') || str_contains($body, 'клавиатур') || str_contains($body, 'кнопк'));
+                $keyboardRejected = $keyboard !== null && !$response->isSuccess()
+                    && (in_array($response->status, [400, 422], true)
+                        || str_contains($body, 'keyboard') || str_contains($body, 'button')
+                        || str_contains($body, 'клавиатур') || str_contains($body, 'кнопк'));
                 $last = ['ok' => $response->isSuccess(), 'keyboard_rejected' => $keyboardRejected, 'status' => $response->status];
                 if ($last['ok'] || $keyboardRejected) {
                     return $last;

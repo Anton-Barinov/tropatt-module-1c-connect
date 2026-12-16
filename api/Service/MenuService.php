@@ -118,7 +118,8 @@ final class MenuService
 
         // Expired waiting: command selection still works, free text/file do not.
         $expiredWaiting = false;
-        if ($step !== 'draft' && in_array($dialogState, ['waiting_new', 'waiting_finish'], true)
+        if (!in_array($step, ['body', 'draft', 'minutes', 'review'], true)
+            && in_array($dialogState, ['waiting_new', 'waiting_finish'], true)
             && !empty($dialog['expires_at']) && \Module\Crm\OneCConnect\Service\UtcTime::ts((string)$dialog['expires_at']) <= $now) {
             $dialogState = 'idle';
             $step = 'none';
@@ -202,7 +203,7 @@ final class MenuService
             }
             return $this->handleDraftMessage($organizationId, $config, $menu, $binding, $actor, $dialog, $mode, $profile, $text, $newEnabled, $finishEnabled);
         }
-        if ($waitingMode && $step === 'text' && $this->matchFinishCommand(mb_strtolower(trim($text), 'UTF-8'))) {
+        if ($waitingMode && $step === 'text' && $this->matchFinishCommand($this->normalizedCommand($text))) {
             return ['reply' => $this->finishNeedsContentReply($mode), 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'finish_needs_content'];
         }
 
@@ -325,7 +326,7 @@ final class MenuService
 
         // A disabled command typed directly must not become task text.
         if (in_array($dialogState, ['waiting_new', 'waiting_finish'], true)) {
-            $rawCommand = mb_strtolower(trim($text), 'UTF-8');
+            $rawCommand = $this->normalizedCommand($text);
             $isDisabledNew = !$newEnabled && in_array($rawCommand, ['1', 'задача'], true);
             $isDisabledFinish = !$finishEnabled && in_array($rawCommand, ['2', 'работа'], true);
             if ($isDisabledNew || $isDisabledFinish) {
@@ -410,7 +411,7 @@ final class MenuService
         }
 
         if (!in_array($dialogState, ['waiting_new', 'waiting_finish'], true)) {
-            return ['reply' => null, 'keyboard' => null, 'state' => $dialogState, 'result' => 'unhandled_state'];
+            return $this->showMenu($organizationId, $dialogId, $dialogState, $step, $menu);
         }
         $mode = $dialogState === 'waiting_new' ? 'new' : 'finish';
         $profile = (array)($commands[$mode] ?? []);
@@ -471,10 +472,14 @@ final class MenuService
     ): array {
         $draft = $this->readDraft($organizationId, $dialog);
         if ($draft === null) {
-            $this->dialogs->update($organizationId, (int)$dialog['id'], ['state' => 'idle', 'step' => 'none', 'encrypted_draft' => null]);
+            $this->dialogs->update($organizationId, (int)$dialog['id'], [
+                'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
+                'encrypted_draft' => null,
+            ]);
+            $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], 'draft_lost');
             return ['reply' => 'Черновик потерян. Выберите пункт меню заново.', 'keyboard' => $this->menuKeyboard($newEnabled, $finishEnabled), 'state' => 'idle', 'result' => 'draft_lost'];
         }
-        $finishCommand = $this->matchFinishCommand(mb_strtolower(trim($text), 'UTF-8'));
+        $finishCommand = $this->matchFinishCommand($this->normalizedCommand($text));
         if ($step === 'project') {
             $rawText = $this->stripTextPrefix($text);
             $normalized = mb_strtolower(trim($rawText), 'UTF-8');
@@ -694,9 +699,12 @@ final class MenuService
         }
         if ($step === 'body') {
             $body = $this->stripTextPrefix($text);
+            if ($text === '') {
+                return ['reply' => 'Добавьте описание или напишите Пропустить.', 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'awaiting_body'];
+            }
             if ($finishCommand) {
                 $body = '';
-            } elseif (mb_strtolower(trim($body), 'UTF-8') === 'пропустить') {
+            } elseif ($this->normalizedCommand($body) === 'пропустить') {
                 $body = '';
             }
             if (mb_strlen($body, 'UTF-8') > 65000) {
@@ -719,7 +727,7 @@ final class MenuService
             return ['reply' => $this->draftPromptText($mode), 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'draft_started'];
         }
         if ($step === 'minutes') {
-            $normalized = mb_strtolower(trim($this->stripTextPrefix($text)), 'UTF-8');
+            $normalized = $this->normalizedCommand($this->stripTextPrefix($text));
             $timeMode = (string)($profile['time_mode'] ?? 'off');
             $worklogOk = $this->worklogAvailableForFinish($actor);
             if ($this->matchFinishCommand($normalized)) {
@@ -737,8 +745,10 @@ final class MenuService
                 if (!$worklogOk) {
                     if ($timeMode === 'required') {
                         $this->dialogs->update($organizationId, (int)$dialog['id'], [
-                            'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'encrypted_draft' => null,
+                            'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
+                            'encrypted_draft' => null,
                         ]);
+                        $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], 'time_unavailable');
                         return ['reply' => $this->worklogUnavailableReply(true), 'keyboard' => $this->menuKeyboardFor($menu), 'state' => 'idle', 'result' => 'time_unavailable'];
                     }
                     return [
@@ -761,7 +771,8 @@ final class MenuService
         }
         if ($step === 'review') {
             $plain = trim($text);
-            if (in_array(mb_strtolower($plain, 'UTF-8'), ['назад', 'back'], true)) {
+            $plainCommand = $this->normalizedCommand($plain);
+            if (in_array($plainCommand, ['назад', 'back'], true)) {
                 unset($draft['review_code'], $draft['logged_at'], $draft['minutes']);
                 $waitSeconds = max(300, min(3600, ((int)($menu['wait_minutes'] ?? 15)) * 60));
                 $this->dialogs->update($organizationId, (int)$dialog['id'], [
@@ -773,7 +784,8 @@ final class MenuService
                 return ['reply' => $this->draftPromptText($mode), 'keyboard' => $this->draftKeyboard(), 'state' => (string)$dialog['state'], 'result' => 'review_back'];
             }
             $code = (string)($draft['review_code'] ?? '');
-            $accept = $plain === $code || mb_strtolower($plain, 'UTF-8') === mb_strtolower('Создать ' . $code, 'UTF-8');
+            $accept = $plainCommand === mb_strtolower($code, 'UTF-8')
+                || $plainCommand === mb_strtolower('Создать ' . $code, 'UTF-8');
             if (!$accept) {
                 return ['reply' => 'Подтвердите создание кнопкой «Создать ' . $code . '» или напишите этот код. Отмена — отменить.', 'keyboard' => [[['id' => $code, 'text' => 'Создать ' . $code]], [['text' => 'Назад'], ['text' => 'Отмена']]], 'state' => (string)$dialog['state'], 'result' => 'review_pending'];
             }
@@ -862,6 +874,21 @@ final class MenuService
         ];
     }
 
+    private function createFailure(
+        int $organizationId,
+        array $dialog,
+        string $reply,
+        ?array $keyboard,
+        string $result
+    ): array {
+        $this->dialogs->update($organizationId, (int)$dialog['id'], [
+            'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
+            'encrypted_draft' => null,
+        ]);
+        $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], $result);
+        return ['reply' => $reply, 'keyboard' => $keyboard, 'state' => 'idle', 'result' => $result];
+    }
+
     private function createTask(
         int $organizationId,
         array $config,
@@ -877,7 +904,7 @@ final class MenuService
     ): array {
         $keyboard = $this->menuKeyboardFor($menu);
         if (!ActorPermission::canManageTasks($actor)) {
-            return ['reply' => 'Не удалось создать задачу. Проверьте с администратором доступ к задачам.', 'keyboard' => null, 'state' => 'idle', 'result' => 'forbidden'];
+            return $this->createFailure($organizationId, $dialog, 'Не удалось создать задачу. Проверьте с администратором доступ к задачам.', null, 'forbidden');
         }
         $draft = $this->readDraft($organizationId, $dialog) ?? [];
         $projectProfile = (array)($profile['project'] ?? []);
@@ -892,7 +919,7 @@ final class MenuService
             if ($projectPublicId === ''
                 || ($allowedIds !== null && !in_array($projectPublicId, $allowedIds, true))
                 || $this->container->get('service.project')->get($projectPublicId, $actor) === null) {
-                return ['reply' => 'Не удалось создать задачу. Проверьте с администратором доступ к проекту.', 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'project_denied'];
+                return $this->createFailure($organizationId, $dialog, 'Не удалось создать задачу. Проверьте с администратором доступ к проекту.', $keyboard, 'project_denied');
             }
         } elseif ($projectMode === 'personal') {
             if (array_key_exists('project_public_id', $draft)) {
@@ -905,49 +932,49 @@ final class MenuService
                 } elseif ($resolved['status'] === 'none') {
                     $projectPublicId = null;
                 } else {
-                    return ['reply' => 'Выберите проект в профиле CRM или в настройках канала, затем повторите.', 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'personal_project_missing'];
+                    return $this->createFailure($organizationId, $dialog, 'Выберите проект в профиле CRM или в настройках канала, затем повторите.', $keyboard, 'personal_project_missing');
                 }
             }
             if ($projectPublicId !== null) {
                 if (($allowedIds !== null && !in_array($projectPublicId, $allowedIds, true))
                     || $this->container->get('service.project')->get($projectPublicId, $actor) === null) {
-                    return ['reply' => 'Проект из личных настроек недоступен. Выберите проект в профиле CRM или обратитесь к администратору.', 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'project_denied'];
+                    return $this->createFailure($organizationId, $dialog, 'Проект из личных настроек недоступен. Выберите проект в профиле CRM или обратитесь к администратору.', $keyboard, 'project_denied');
                 }
             }
         } elseif ($projectMode === 'ask') {
             if (!array_key_exists('project_public_id', $draft)) {
-                return ['reply' => 'Сначала выберите проект. Отправьте 1 или 2, чтобы начать заново.', 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'project_missing'];
+                return $this->createFailure($organizationId, $dialog, 'Сначала выберите проект. Отправьте 1 или 2, чтобы начать заново.', $keyboard, 'project_missing');
             }
             $projectPublicId = $draft['project_public_id'] !== null && $draft['project_public_id'] !== ''
                 ? (string)$draft['project_public_id'] : null;
             if ($projectPublicId === null && !$allowNone) {
-                return ['reply' => 'Нужно выбрать проект. Создайте запись заново и выберите проект из списка.', 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'project_required'];
+                return $this->createFailure($organizationId, $dialog, 'Нужно выбрать проект. Создайте запись заново и выберите проект из списка.', $keyboard, 'project_required');
             }
             if ($projectPublicId !== null
                 && (($allowedIds !== null && !in_array($projectPublicId, $allowedIds, true))
                     || $this->container->get('service.project')->get($projectPublicId, $actor) === null)) {
-                return ['reply' => 'Проект стал недоступен. Создайте задачу заново или обратитесь к администратору.', 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'project_denied'];
+                return $this->createFailure($organizationId, $dialog, 'Проект стал недоступен. Создайте задачу заново или обратитесь к администратору.', $keyboard, 'project_denied');
             }
         }
         $status = $this->effectiveStatus($profile, $projectPublicId);
         if ($mode === 'finish' && !TaskStatusSemantics::isSuccessfulCompletion($this->pdo, $status)) {
-            return ['reply' => 'Не удалось создать задачу. Проверьте статус завершения в настройках.', 'keyboard' => null, 'state' => 'idle', 'result' => 'invalid_finish_status'];
+            return $this->createFailure($organizationId, $dialog, 'Не удалось создать задачу. Проверьте статус завершения в настройках.', null, 'invalid_finish_status');
         }
         if (!$this->statusAllowed($organizationId, $status, $projectPublicId, $actor)) {
-            return ['reply' => 'Не удалось создать задачу. Проверьте статус в настройках.', 'keyboard' => null, 'state' => 'idle', 'result' => 'invalid_status'];
+            return $this->createFailure($organizationId, $dialog, 'Не удалось создать задачу. Проверьте статус в настройках.', null, 'invalid_status');
         }
         $assigneeMode = (string)($profile['assignee']['mode'] ?? 'self');
         $assigneePublicId = (string)$actor['public_id'];
         if ($assigneeMode === 'ask') {
             $selected = trim((string)($draft['assignee_user_public_id'] ?? ''));
             if ($selected === '' || $this->userActive($organizationId, $selected) === false) {
-                return ['reply' => 'Исполнитель не выбран или недоступен. Создайте задачу заново.', 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'assignee_missing'];
+                return $this->createFailure($organizationId, $dialog, 'Исполнитель не выбран или недоступен. Создайте задачу заново.', $keyboard, 'assignee_missing');
             }
             $assigneePublicId = $selected;
         } elseif ($assigneeMode === 'fixed') {
             $fixed = (string)($profile['assignee']['id'] ?? '');
             if ($fixed === '' || $this->userActive($organizationId, $fixed) === false) {
-                return ['reply' => 'Не удалось создать задачу. Проверьте исполнителя в настройках.', 'keyboard' => null, 'state' => 'idle', 'result' => 'invalid_assignee'];
+                return $this->createFailure($organizationId, $dialog, 'Не удалось создать задачу. Проверьте исполнителя в настройках.', null, 'invalid_assignee');
             }
             $assigneePublicId = $fixed;
         } elseif ($assigneeMode === 'unassigned') {
@@ -967,7 +994,7 @@ final class MenuService
         }
         if ($minutes !== null && $minutes > 0 && !$this->worklogAvailableForFinish($actor)) {
             $keyboard = $this->menuKeyboardFor($menu);
-            return ['reply' => $this->worklogUnavailableReply(true), 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'time_unavailable'];
+            return $this->createFailure($organizationId, $dialog, $this->worklogUnavailableReply(true), $keyboard, 'time_unavailable');
         }
         $this->dialogs->update($organizationId, (int)$dialog['id'], ['state' => 'creating', 'step' => 'create', 'expires_at' => null]);
         $ownTransaction = !$this->pdo->inTransaction();
@@ -987,8 +1014,7 @@ final class MenuService
                     'DESCRIPTION_TOO_LONG' => 'Описание слишком длинное. Сократите текст.',
                     default => 'Не удалось создать задачу. Проверьте настройки.',
                 };
-                $this->dialogs->update($organizationId, (int)$dialog['id'], ['state' => 'idle', 'step' => 'none']);
-                return ['reply' => $message, 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'create_failed'];
+                return $this->createFailure($organizationId, $dialog, $message, $keyboard, 'create_failed');
             }
             $taskPublicId = (string)$result['public_id'];
             $worklogPublicId = null;
@@ -1004,8 +1030,9 @@ final class MenuService
                     if ($ownTransaction) {
                         $this->pdo->rollBack();
                     }
-                    $this->dialogs->update($organizationId, (int)$dialog['id'], ['state' => 'idle', 'step' => 'none']);
-                    return ['reply' => 'Не удалось учесть время: ' . $this->worklogError($worklog) . '. Задача не создана, повторите ввод.', 'keyboard' => $keyboard, 'state' => 'idle', 'result' => 'worklog_failed', 'rollback' => true];
+                    $failure = $this->createFailure($organizationId, $dialog, 'Не удалось учесть время: ' . $this->worklogError($worklog) . '. Задача не создана, повторите ввод.', $keyboard, 'worklog_failed');
+                    $failure['rollback'] = true;
+                    return $failure;
                 }
                 $worklogPublicId = (string)($worklog['public_id'] ?? '');
             }
@@ -1072,7 +1099,11 @@ final class MenuService
             }
             error_log('[OneCConnect][menu] ' . get_class($e) . ': ' . $e->getMessage());
             if (!$rollbackOuter) {
-                $this->dialogs->update($organizationId, (int)$dialog['id'], ['state' => 'idle', 'step' => 'none']);
+                $this->dialogs->update($organizationId, (int)$dialog['id'], [
+                    'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
+                    'encrypted_draft' => null,
+                ]);
+                $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], 'create_error');
             }
             $this->configs->diagnose($organizationId, 'command', 'error', (int)round((microtime(true) - $started) * 1000));
             $this->journal()->error('menu.command_failed', 'Команда из чата завершилась ошибкой', [
@@ -1259,6 +1290,7 @@ final class MenuService
 
     private function matchFinishCommand(string $normalized): bool
     {
+        $normalized = trim(preg_replace('/[\s.,!?;:…]+$/u', '', $normalized) ?? $normalized);
         return in_array($normalized, ['завершить', 'готово', 'закончить', 'finish', 'done', 'выполнено'], true);
     }
 
@@ -1285,10 +1317,10 @@ final class MenuService
             $this->fileImport?->cancelUnattachedForDialog($organizationId, (int)$dialog['id'], 'draft_lost');
             return ['reply' => 'Черновик потерян. Выберите пункт меню заново.', 'keyboard' => $this->menuKeyboard($newEnabled, $finishEnabled), 'state' => 'idle', 'result' => 'draft_lost'];
         }
-        $normalized = mb_strtolower(trim($text), 'UTF-8');
-        if ($normalized === '') {
+        if ($text === '') {
             return ['reply' => 'Пустое сообщение. Напишите, что добавить, или нажмите «Завершить».', 'keyboard' => $this->draftKeyboard(), 'state' => $dialogState, 'result' => 'empty'];
         }
+        $normalized = $this->normalizedCommand($text);
         if (in_array($normalized, ['отмена', 'cancel', '/cancel'], true)) {
             $this->dialogs->update($organizationId, (int)$dialog['id'], [
                 'state' => 'idle', 'step' => 'none', 'expires_at' => null, 'collecting_until' => null,
@@ -1368,7 +1400,7 @@ final class MenuService
 
     private function matchSelection(string $text, bool $newEnabled, bool $finishEnabled): ?string
     {
-        $normalized = mb_strtolower(trim($text), 'UTF-8');
+        $normalized = $this->normalizedCommand($text);
         if ($normalized === '') {
             return null;
         }
@@ -1437,9 +1469,17 @@ final class MenuService
         return $text;
     }
 
+    private function normalizedCommand(string $text): string
+    {
+        $text = $this->normalizeText($text);
+        $text = preg_replace('/[\s.,!?;:…]+$/u', '', $text) ?? $text;
+        return mb_strtolower(trim($text), 'UTF-8');
+    }
+
     private function normalizeText(string $text): string
     {
         $text = str_replace(["\r\n", "\r"], "\n", $text);
+        $text = str_replace(["\xC2\xA0", "\xE2\x80\xAF"], ' ', $text);
         $text = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $text) ?? $text;
         $text = preg_replace('/[\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2069}\x{FEFF}]/u', '', $text) ?? $text;
         return trim($text);
