@@ -2,7 +2,7 @@
 <?php $title = $t('module_1c_connect.title', '1С-Коннект'); ?>
 <?php $canManage = (bool)($can_manage ?? false); ?>
 <?php $menuAvailable = (bool)($menu_available ?? false); ?>
-<?php $moduleVersion = (string)($module_version ?? '1.2.4'); ?>
+<?php $moduleVersion = (string)($module_version ?? '1.2.5'); ?>
 <body data-page="module-1c-connect" data-protected="1"><div class="crm-app"><aside class="crm-sidebar"><div class="crm-brand"><span class="crm-brand-mark"></span> TropaTT</div><nav class="nav flex-column crm-nav"></nav></aside>
 <div class="crm-main-wrap"><header class="crm-topbar py-2"><div class="container-fluid"></div></header>
 <main class="crm-content crm-admin-page crm-module-page" id="onecPage" aria-busy="true">

@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.4' };
+  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.5' };
   var BASE = '_module/crm.one-c-connect/';
   var state = {
     config: null,
@@ -1200,53 +1200,111 @@
   }
 
 
+  function replaceTableBody(body, rows) {
+    if (!body || !body.parentNode) return false;
+    var next = document.createElement('tbody');
+    next.id = body.id;
+    (rows || []).forEach(function (row) { next.appendChild(row); });
+    body.parentNode.replaceChild(next, body);
+    return true;
+  }
+
+  function tableBodyHasRows(body, columnCount, expectedRows) {
+    if (!body || !body.children || body.children.length !== expectedRows) return false;
+    for (var i = 0; i < body.children.length; i++) {
+      var row = body.children[i];
+      if (!row || row.tagName !== 'TR') return false;
+      if (columnCount > 0 && row.children.length !== columnCount) return false;
+    }
+    return true;
+  }
+
   function renderEmployees() {
     var body = byId('onecEmployeesBody');
-    if (body) {
-      clear(body);
-      var data = state.bindings;
-      if (!data || !data.items || !data.items.length) {
-        body.appendChild(el('tr', null, [el('td', { colspan: '5', className: 'text-muted', text: t('no_employees', 'Нет сотрудников по выбранному фильтру.') })]));
-        var pagerEmpty = byId('onecEmployeesPager');
-        if (pagerEmpty) pagerEmpty.textContent = '';
-      } else {
-        data.items.forEach(function (item) { body.appendChild(buildEmployeeRow(item, true)); });
-        var pager = byId('onecEmployeesPager');
-        clear(pager);
-        var total = data.total || 0;
-        var pages = Math.max(1, Math.ceil(total / (data.limit || 25)));
-        pager.appendChild(el('span', { className: 'small text-muted', text: t('page_info', 'Страница {page} из {pages} · всего {total}', { page: data.page, pages: pages, total: total }) }));
-        if (data.page > 1) {
-          var prev = el('button', { type: 'button', className: 'btn btn-sm crm-btn-secondary', text: t('prev', 'Назад') });
-          prev.addEventListener('click', function () { state.employeePage = data.page - 1; loadBindings(); });
-          pager.appendChild(prev);
+    if (state.employeesRendering) return;
+    state.employeesRendering = true;
+    try {
+      if (body) {
+        var data = state.bindings;
+        var items = (data && data.items) || [];
+        var rows = [];
+        if (!items.length) {
+          rows.push(el('tr', null, [el('td', { colspan: '5', className: 'text-muted', text: t('no_employees', 'Нет сотрудников по выбранному фильтру.') })]));
+          var pagerEmpty = byId('onecEmployeesPager');
+          if (pagerEmpty) pagerEmpty.textContent = '';
+        } else {
+          items.forEach(function (item) { rows.push(buildEmployeeRow(item, true)); });
+          if (!tableBodyHasRows({ children: rows }, 5, items.length)) {
+            rows = [el('tr', null, [el('td', { colspan: '5', className: 'text-danger', text: t('employees_render_failed', 'Не удалось построить таблицу сотрудников. Нажмите «Обновить».') })])];
+          }
+          var pager = byId('onecEmployeesPager');
+          clear(pager);
+          var total = data.total || 0;
+          var pages = Math.max(1, Math.ceil(total / (data.limit || 25)));
+          pager.appendChild(el('span', { className: 'small text-muted', text: t('page_info', 'Страница {page} из {pages} · всего {total}', { page: data.page, pages: pages, total: total }) }));
+          if (data.page > 1) {
+            var prev = el('button', { type: 'button', className: 'btn btn-sm crm-btn-secondary', text: t('prev', 'Назад') });
+            prev.addEventListener('click', function () { state.employeePage = data.page - 1; loadBindings(); });
+            pager.appendChild(prev);
+          }
+          if (data.page < pages) {
+            var next = el('button', { type: 'button', className: 'btn btn-sm crm-btn-secondary', text: t('next', 'Далее') });
+            next.addEventListener('click', function () { state.employeePage = data.page + 1; loadBindings(); });
+            pager.appendChild(next);
+          }
         }
-        if (data.page < pages) {
-          var next = el('button', { type: 'button', className: 'btn btn-sm crm-btn-secondary', text: t('next', 'Далее') });
-          next.addEventListener('click', function () { state.employeePage = data.page + 1; loadBindings(); });
-          pager.appendChild(next);
-        }
+        replaceTableBody(body, rows);
+        var selectAll = byId('onecEmployeesSelectAll');
+        if (selectAll) selectAll.checked = false;
       }
-      var selectAll = byId('onecEmployeesSelectAll');
-      if (selectAll) selectAll.checked = false;
+      renderWizardEmployees();
+      if (state.config && typeof renderWizard === 'function') renderWizard();
+    } finally {
+      state.employeesRendering = false;
     }
-    renderWizardEmployees();
-    if (state.config && typeof renderWizard === 'function') renderWizard();
+  }
+
+  function ensureEmployeesTable() {
+    if (!state.bindings || state.employeesRendering) return;
+    var body = byId('onecEmployeesBody');
+    if (!body) return;
+    var items = state.bindings.items || [];
+    var expected = items.length ? items.length : 1;
+    var columns = items.length ? 5 : 1;
+    if (!tableBodyHasRows(body, columns, expected)) renderEmployees();
+  }
+
+  function watchEmployeesTable() {
+    var wrap = document.querySelector('#onecEmployeesSection .onec-table-wrap');
+    if (!wrap || wrap.getAttribute('data-onec-table-watch') === '1' || typeof MutationObserver !== 'function') return;
+    wrap.setAttribute('data-onec-table-watch', '1');
+    var scheduled = false;
+    var observer = new MutationObserver(function () {
+      if (scheduled || state.employeesRendering) return;
+      scheduled = true;
+      window.setTimeout(function () {
+        scheduled = false;
+        ensureEmployeesTable();
+      }, 0);
+    });
+    observer.observe(wrap, { childList: true, subtree: true });
   }
 
 
   function renderWizardEmployees() {
     var body = byId('onecWzEmployeesBody');
     if (!body) return;
-    clear(body);
     var data = state.bindings;
+    var rows = [];
     if (!data || !data.items || !data.items.length) {
-      body.appendChild(el('tr', null, [el('td', { colspan: '4', className: 'text-muted', text: t('no_employees', 'Нет сотрудников по выбранному фильтру.') })]));
+      rows.push(el('tr', null, [el('td', { colspan: '4', className: 'text-muted', text: t('no_employees', 'Нет сотрудников по выбранному фильтру.') })]));
+      replaceTableBody(body, rows);
       var emptyPager = byId('onecWzEmployeesPager');
       if (emptyPager) emptyPager.textContent = '';
       return;
     }
-    data.items.forEach(function (item) { body.appendChild(buildEmployeeRow(item, false)); });
+    data.items.forEach(function (item) { rows.push(buildEmployeeRow(item, false)); });
+    replaceTableBody(body, rows);
     var pager = byId('onecWzEmployeesPager');
     if (pager) {
       clear(pager);
@@ -2095,11 +2153,14 @@
   }
   function loadBindings() {
     var query = { q: state.employeeQ, state: state.employeeState, page: state.employeePage, limit: 25 };
+    var generation = state.bindingsGeneration = (state.bindingsGeneration || 0) + 1;
     return api('bindings', { query: query }).then(function (response) {
+      if (generation !== state.bindingsGeneration) return state.bindings;
       state.bindings = response.data || {};
       renderEmployees();
       return state.bindings;
     }).catch(function (error) {
+      if (generation !== state.bindingsGeneration) return state.bindings;
       setNote('onecEmployeesNote', errorMessage(error), 'error');
       throw error;
     });
@@ -3991,6 +4052,7 @@
     if (focus !== false) target.focus({ preventScroll: true });
     onecSetHash(id);
     if (id === 'onecTabNotifications' || id === 'onecTabMenu' || (id === 'onecTabWizard' && state.wizardStep === 3)) loadRecipients();
+    if (id === 'onecTabEmployees' && state.bindings) renderEmployees();
     if (id === 'onecTabDiagnostics') loadHealth();
     if (id === 'onecTabLogs' && byId('onecLogsBody')) loadLogs();
   }
@@ -4150,6 +4212,10 @@
     }
     initOnecTabs();
     bindEvents();
+    watchEmployeesTable();
+    window.addEventListener('pageshow', function () {
+      if (state.bindings) renderEmployees();
+    });
     Promise.allSettled([loadConfig(), loadBindings(), loadHealth(), loadPreferences(), loadLogs()]).then(function () {
       return Promise.allSettled([loadMenuOptions(), loadPersonalProject('new')]);
     }).then(function () {

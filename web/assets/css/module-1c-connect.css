@@ -64,7 +64,7 @@
 .onec-table tbody tr:hover td { background: var(--crm-surface-muted, #f5f7fa); }
 .onec-table tbody tr:last-child td { border-bottom: 0; }
 .onec-table .form-check-input { margin: 0; }
-.onec-employee-name { font-weight: 600; }
+.onec-employee-name { font-weight: 600; overflow-wrap: anywhere; }
 .onec-row-actions { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; }
 .onec-bind-input { max-width: 220px; margin-left: auto; }
 .onec-pagination { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .6rem; }
