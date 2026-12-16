@@ -2,7 +2,7 @@
 <?php $title = $t('module_1c_connect.title', '1С-Коннект'); ?>
 <?php $canManage = (bool)($can_manage ?? false); ?>
 <?php $menuAvailable = (bool)($menu_available ?? false); ?>
-<?php $moduleVersion = (string)($module_version ?? '1.2.0'); ?>
+<?php $moduleVersion = (string)($module_version ?? '1.2.1'); ?>
 <body data-page="module-1c-connect" data-protected="1"><div class="crm-app"><aside class="crm-sidebar"><div class="crm-brand"><span class="crm-brand-mark"></span> TropaTT</div><nav class="nav flex-column crm-nav"></nav></aside>
 <div class="crm-main-wrap"><header class="crm-topbar py-2"><div class="container-fluid"></div></header>
 <main class="crm-content crm-admin-page crm-module-page" id="onecPage" aria-busy="true">
@@ -79,6 +79,8 @@
             <button type="button" class="btn crm-btn-secondary" id="onecWzDiscover"<?= $canManage ? '' : ' disabled' ?>><?= htmlspecialchars($t('module_1c_connect.discover', 'Найти линии и специалистов'), ENT_QUOTES, 'UTF-8') ?></button>
             <button type="button" class="btn crm-btn-primary" id="onecWzSaveCheck"<?= $canManage ? '' : ' disabled' ?>><?= htmlspecialchars($t('module_1c_connect.save_check', 'Сохранить и проверить'), ENT_QUOTES, 'UTF-8') ?></button>
           </div>
+          <button type="button" class="btn crm-btn-primary" id="onecWzApplyDraft" hidden><?= htmlspecialchars($t('module_1c_connect.apply_draft', 'Переключить подключение'), ENT_QUOTES, 'UTF-8') ?></button>
+          <p class="onec-note" id="onecWzDraft" hidden></p>
           <p class="onec-note" id="onecWzNote" role="status" aria-live="polite"></p>
           <div class="onec-wizard-discovery" id="onecWzDiscovery">
             <div class="onec-grid">
@@ -124,7 +126,8 @@
         <div class="onec-wizard-panel" data-onec-wpanel="3" hidden>
           <h3 class="h6"><?= htmlspecialchars($t('module_1c_connect.wstep_test_title', 'Шаг 3. Проверьте доставку'), ENT_QUOTES, 'UTF-8') ?></h3>
           <p class="small text-muted"><?= htmlspecialchars($t('module_1c_connect.wstep_test_hint', 'Отправьте тестовое сообщение на активную привязку и подтвердите получение в 1С-Коннект.'), ENT_QUOTES, 'UTF-8') ?></p>
-          <p class="small" id="onecWzTestSummary"></p>
+          <label for="onecWzRecipient" class="form-label"><?= htmlspecialchars($t('module_1c_connect.test_recipient_label', 'Получатель теста'), ENT_QUOTES, 'UTF-8') ?></label>
+          <select class="form-select" id="onecWzRecipient" disabled></select>
           <div class="onec-actions">
             <button type="button" class="btn crm-btn-primary" id="onecWzSendTest"<?= $canManage ? '' : ' disabled' ?>><?= htmlspecialchars($t('module_1c_connect.send_test', 'Отправить тест'), ENT_QUOTES, 'UTF-8') ?></button>
             <button type="button" class="btn crm-btn-secondary" id="onecWzConfirmTest" hidden><?= htmlspecialchars($t('module_1c_connect.got_test', 'Я получил тест'), ENT_QUOTES, 'UTF-8') ?></button>

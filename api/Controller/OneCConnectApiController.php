@@ -318,10 +318,11 @@ final class OneCConnectApiController extends BaseController
                 $this->organizationId(),
                 (string)($input['binding_id'] ?? ''),
                 (int)$this->actor()['id'],
-                array_key_exists('revision', $input) ? (int)$input['revision'] : null
+                array_key_exists('revision', $input) ? (int)$input['revision'] : null,
+                array_key_exists('binding_revision', $input) ? (int)$input['binding_revision'] : null
             );
             if (empty($result['ok'])) {
-                return $this->configError($result['error'] ?? 'test_failed');
+                return $this->configError($result['error'] ?? 'test_failed', (int)($result['http_status'] ?? 0));
             }
             return $this->success('ONEC_TEST_SENT', $this->t('common/messages.ok'), [
                 'test_id' => $result['test_id'],
@@ -500,6 +501,7 @@ final class OneCConnectApiController extends BaseController
             'result' => (string)($result['result'] ?? 'manual_only'),
             'reason' => isset($result['reason']) ? (string)$result['reason'] : null,
             'items' => array_values((array)($result['items'] ?? [])),
+            'occupied' => array_values((array)($result['occupied'] ?? [])),
             'total' => (int)($result['total'] ?? 0),
         ]);
     }
@@ -1627,7 +1629,7 @@ final class OneCConnectApiController extends BaseController
         );
     }
 
-    private function configError(string $error): JsonResponse
+    private function configError(string $error, int $httpStatus = 0): JsonResponse
     {
         $this->logService()->warning('api.config_error', 'Команда настройки подключения отклонена', [
             'actor_id' => (int)($this->actor()['id'] ?? 0),
@@ -1639,7 +1641,11 @@ final class OneCConnectApiController extends BaseController
             'transport_error', 'timeout', 'unexpected_response', 'empty_response' => 503,
             default => 422,
         };
-        return $this->error(strtoupper($error), $this->configMessage($error), $status, [], ['reason' => $error]);
+        $meta = ['reason' => $error];
+        if ($error === 'delivery_failed' && $httpStatus >= 100 && $httpStatus <= 599) {
+            $meta['http_status'] = $httpStatus;
+        }
+        return $this->error(strtoupper($error), $this->configMessage($error), $status, [], $meta);
     }
 
     private function configMessage(string $error): string

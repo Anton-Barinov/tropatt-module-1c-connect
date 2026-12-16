@@ -745,8 +745,8 @@ final class ConfigService
         return ['ok' => $ok, 'checks' => $checks, 'checked_at' => gmdate('c')];
     }
 
-    /** @return array{ok:bool,error?:string,test_id?:string,delivery?:string} */
-    public function sendTest(int $organizationId, string $bindingPublicId, int $actorId, ?int $expectedRevision = null): array
+    /** @return array{ok:bool,error?:string,test_id?:string,delivery?:string,http_status?:int} */
+    public function sendTest(int $organizationId, string $bindingPublicId, int $actorId, ?int $expectedRevision = null, ?int $bindingRevision = null): array
     {
         $row = $this->configs->get($organizationId);
         if ($row !== null && $expectedRevision !== null && (int)$row['revision'] !== $expectedRevision) {
@@ -761,6 +761,12 @@ final class ConfigService
             return ['ok' => false, 'error' => 'not_checked'];
         }
         $binding = $this->bindings->get($organizationId, $bindingPublicId);
+        if ($binding !== null && $bindingRevision !== null && $bindingRevision !== (int)$binding['revision']) {
+            return ['ok' => false, 'error' => 'revision_conflict'];
+        }
+        if ($binding !== null && strtolower((string)$binding['connect_user_id']) === strtolower((string)$row['bot_author_id'])) {
+            return ['ok' => false, 'error' => 'bot_identity_forbidden'];
+        }
         if ($binding === null || !(bool)$binding['active']) {
             $this->journal()->warning('test.failed', 'Тестовое сообщение не отправлено', ['reason' => 'binding_not_active'], $organizationId);
             return ['ok' => false, 'error' => 'binding_not_active'];
@@ -780,13 +786,25 @@ final class ConfigService
                 'Тест связи TropaTT'
             );
         } catch (ConnectApiException $e) {
-            $this->configs->diagnose($organizationId, 'test', $e->reasonCode, 0);
+            // Provider fault strings can contain private account data.
+            $reason = in_array($e->reasonCode, [
+                'timeout', 'rate_limited', 'unauthorized', 'transport_error', 'network_error',
+                'invalid_recipient', 'message_too_long', 'capability_unavailable',
+            ], true) ? $e->reasonCode : 'delivery_failed';
+            $status = (int)$e->getCode();
+            $this->configs->diagnose($organizationId, 'test', $reason, 0);
             $this->journal()->warning('test.failed', 'Тестовое сообщение не отправлено', [
                 'actor_id' => $actorId,
                 'binding' => $bindingPublicId,
-                'reason' => $e->reasonCode,
+                'reason' => $reason,
+                'http_status' => $status,
             ], $organizationId);
-            return ['ok' => false, 'error' => $e->reasonCode];
+            return ['ok' => false, 'error' => $reason, 'http_status' => $status];
+        }
+        if ($response->timedOut) {
+            $this->configs->diagnose($organizationId, 'test', 'timeout', $response->elapsedMs);
+            $this->journal()->warning('test.failed', 'Нет ответа на тестовое сообщение', ['reason' => 'timeout'], $organizationId);
+            return ['ok' => false, 'error' => 'timeout'];
         }
         if ($response->status === 429) {
             $this->journal()->warning('test.failed', 'Тестовое сообщение не отправлено', [
@@ -804,7 +822,7 @@ final class ConfigService
                 'reason' => 'http_' . $response->status,
                 'http_status' => $response->status,
             ], $organizationId);
-            return ['ok' => false, 'error' => 'delivery_failed'];
+            return ['ok' => false, 'error' => 'delivery_failed', 'http_status' => $response->status];
         }
         $this->configs->recordTest($organizationId, [
             'public_id' => $testId,
@@ -979,6 +997,9 @@ final class ConfigService
         }
         if ((string)($draft['verified_at'] ?? '') === '') {
             return ['ok' => false, 'error' => 'draft_not_verified'];
+        }
+        if ($this->bindings->getByConnectUser($organizationId, strtolower((string)$draft['bot_author_id'])) !== null) {
+            return ['ok' => false, 'error' => 'bot_identity_forbidden'];
         }
         $draftPassword = $this->credentials->getSecret(self::MODULE, $organizationId, self::DRAFT_PASSWORD_KEY);
         if ($draftPassword === null) {

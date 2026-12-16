@@ -122,7 +122,11 @@ final class PartnerSoapClient
         if (!$response->isSuccess()) {
             if (str_contains($response->body, 'Fault')) {
                 // A SOAP Fault carries the provider reason even with HTTP 500.
-                return $this->parse($response->body);
+                try {
+                    return $this->parse($response->body);
+                } catch (ConnectApiException $fault) {
+                    throw new ConnectApiException($fault->reasonCode, $response->status);
+                }
             }
             throw new ConnectApiException('soap_http_' . $response->status, $response->status);
         }

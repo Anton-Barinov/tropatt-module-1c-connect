@@ -160,7 +160,7 @@ final class BindingService
      * identifiers, the line itself and the bot specialist are excluded. Only
      * the fields needed for an informed choice are returned to the browser.
      *
-     * @return array{ok:bool,result?:string,reason?:string,error?:string,items?:array<int,array<string,string>>,total?:int}
+     * @return array{ok:bool,result?:string,reason?:string,error?:string,items?:array<int,array<string,string>>,occupied?:array<int,array<string,mixed>>,total?:int}
      */
     public function candidates(int $organizationId): array
     {
@@ -198,14 +198,19 @@ final class BindingService
         }
 
         $bound = [];
-        $boundStmt = $this->pdo->prepare('SELECT connect_user_id FROM mod_crm_one_c_connect_user_bindings WHERE organization_id = :org');
+        $boundStmt = $this->pdo->prepare('SELECT b.connect_user_id, b.active, u.full_name, u.login
+            FROM mod_crm_one_c_connect_user_bindings b
+            LEFT JOIN organization_memberships om ON om.organization_id = b.organization_id AND om.user_id = b.user_id
+            LEFT JOIN users u ON u.id = om.user_id AND u.deleted_at IS NULL AND u.is_active = 1 AND u.is_external = 0
+            WHERE b.organization_id = :org');
         $boundStmt->execute(['org' => $organizationId]);
-        foreach ($boundStmt->fetchAll(PDO::FETCH_COLUMN) as $boundId) {
-            $boundId = strtolower(trim((string)$boundId));
-            if ($boundId !== '') {
-                $bound[$boundId] = true;
-            }
+        foreach ($boundStmt->fetchAll(PDO::FETCH_ASSOC) as $owner) {
+            $bound[strtolower(trim((string)$owner['connect_user_id']))] = [
+                'employee' => trim((string)$owner['full_name']) ?: (string)$owner['login'],
+                'active' => (bool)$owner['active'],
+            ];
         }
+        $occupied = [];
         $blocked = [];
         foreach ([$config['line_id'] ?? '', $config['bot_author_id'] ?? ''] as $blockedId) {
             $blockedId = strtolower(trim((string)$blockedId));
@@ -222,7 +227,7 @@ final class BindingService
             }
             $rawId = $row['user_id'] ?? $row['subscriber_id'] ?? $row['subscriber_user_id'] ?? $row['id'] ?? '';
             $connectId = $this->normalizeConnectId((string)$rawId);
-            if ($connectId === null || isset($seen[$connectId]) || isset($blocked[$connectId]) || isset($bound[$connectId])) {
+            if ($connectId === null || isset($seen[$connectId]) || isset($blocked[$connectId])) {
                 continue;
             }
             $displayName = trim((string)($row['full_name'] ?? $row['display_name'] ?? ''));
@@ -241,13 +246,17 @@ final class BindingService
             if ($displayName === '') {
                 $displayName = $connectId;
             }
+            $seen[$connectId] = true;
+            if (isset($bound[$connectId])) {
+                $occupied[] = ['display_name' => mb_substr($displayName, 0, 200)] + $bound[$connectId];
+                continue;
+            }
             $items[] = [
                 'connect_user_id' => $connectId,
                 'display_name' => mb_substr($displayName, 0, 200),
                 'login' => $login,
                 'email' => mb_substr(trim((string)($row['email'] ?? '')), 0, 190),
             ];
-            $seen[$connectId] = true;
         }
         usort($items, static function (array $a, array $b): int {
             return strnatcasecmp($a['display_name'], $b['display_name'])
@@ -257,7 +266,7 @@ final class BindingService
         $this->journal()->debug('binding.candidates', 'Получен список пользователей 1С-Коннект', [
             'count' => count($items),
         ], $organizationId);
-        return ['ok' => true, 'result' => 'ok', 'items' => $items, 'total' => count($items)];
+        return ['ok' => true, 'result' => 'ok', 'items' => $items, 'total' => count($items), 'occupied' => $occupied];
     }
 
     /** @return array{ok:bool,error?:string,binding?:array} */
@@ -386,6 +395,9 @@ final class BindingService
                 return ['ok' => false, 'error' => 'deactivate_before_replace'];
             }
             $config = $this->configs->get($organizationId);
+            if ($config !== null && $newId === strtolower((string)$config['line_id'])) {
+                return ['ok' => false, 'error' => 'line_identity_forbidden'];
+            }
             if ($config !== null && $newId === strtolower((string)$config['bot_author_id'])) {
                 return ['ok' => false, 'error' => 'bot_identity_forbidden'];
             }
@@ -393,10 +405,20 @@ final class BindingService
             if ($other !== null && (int)$other['id'] !== (int)$binding['id']) {
                 return ['ok' => false, 'error' => 'connect_id_already_bound'];
             }
+            $changed = $newId !== strtolower((string)$binding['connect_user_id']);
+            if (!$changed && (bool)$binding['active']) {
+                return ['ok' => false, 'error' => 'nothing_to_update'];
+            }
+            if ($changed) {
+                $set['connect_label'] = null;
+            }
             $set['connect_user_id'] = $newId;
             $set['active'] = 0;
             $set['active_since'] = null;
             $set['verified_at'] = $this->verifyPair($organizationId, $config, $newId) ? gmdate('Y-m-d H:i:s') : null;
+            if ($set['verified_at'] === null && ($binding['active'] || $binding['verified_at'])) {
+                return ['ok' => false, 'error' => 'identity_not_verified'];
+            }
         }
         if ($set === []) {
             return ['ok' => false, 'error' => 'nothing_to_update'];

@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.0' };
+  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.1' };
   var BASE = '_module/crm.one-c-connect/';
   var state = {
     config: null,
@@ -155,6 +155,14 @@
     var raw = String(data.message || error.message || '');
     var code = String(data.code || error.code || '').toUpperCase();
     var reason = String((data.meta && data.meta.reason) || (error.meta && error.meta.reason) || '').toLowerCase();
+    if (reason === 'delivery_failed' || code === 'DELIVERY_FAILED') {
+      var http = Number((data.meta || {}).http_status || (error.meta || {}).http_status);
+      var hint = t('delivery_check', 'Проверьте линию, специалиста-отправителя и привязку получателя. Подробности на вкладке «Журнал».');
+      if (http === 401 || http === 403) hint = t('delivery_access', 'Проверьте логин, пароль и право отправлять сообщения от имени специалиста на этой линии.');
+      if (http >= 500) hint = t('delivery_server', '1С-Коннект вернул ошибку сервера. Проверьте журнал и повторите тест позже.');
+      return t('delivery_refused', 'Не удалось отправить тест через 1С-Коннект.') + (http >= 100 && http <= 599 ? ' HTTP ' + http + '. ' : ' ') + hint;
+    }
+    if (reason === 'bot_identity_forbidden') return t('sender_bound', 'Специалист-отправитель не может быть получателем. Выберите другого специалиста или проверьте привязки на вкладке «Сотрудники».');
     var rawCode = /^[A-Z0-9_]+$/.test(raw);
     if (rawCode) {
       if (!code) code = raw;
@@ -186,7 +194,6 @@
       suggestion_invalid: 'err_suggestion_invalid',
       line_identity_forbidden: 'err_validation',
       personal_project_mode_disabled: 'personal_project_mode_disabled',
-      delivery_failed: 'err_server_unavailable',
       hook_failed: 'err_server_unavailable',
       menu_not_configured: 'err_not_configured',
       not_verifying: 'err_subscription_not_active',
@@ -398,6 +405,12 @@
     if (apply) {
       apply.hidden = !draft;
       apply.disabled = !manage || state.busy || state.sectionDirty.config || !draft || !draft.verified_at;
+    }
+    var wizardApply = byId('onecWzApplyDraft');
+    if (wizardApply && apply) {
+      wizardApply.hidden = apply.hidden;
+      wizardApply.disabled = apply.disabled;
+      if (byId('onecWzDraft')) byId('onecWzDraft').hidden = !draft || state.sectionDirty.config;
     }
     var cancelDraft = byId('onecCancelDraft');
     if (cancelDraft) {
@@ -973,9 +986,20 @@
     byId('onecAuthorId').value = connectionSource.bot_author_id || '';
     byId('onecLogin').value = connectionSource.login || '';
     byId('onecPassword').value = '';
-    if (byId('onecWzLineId')) byId('onecWzLineId').value = config.line_id || '';
-    if (byId('onecWzAuthorId')) byId('onecWzAuthorId').value = config.bot_author_id || '';
-    if (byId('onecWzLogin')) byId('onecWzLogin').value = config.login || '';
+    ['Line', 'Author'].forEach(function (kind) {
+      var input = byId('onecWz' + kind + 'Id');
+      if (!input) return;
+      input.value = byId('onec' + kind + 'Id').value;
+      syncWizardSelect(kind);
+    });
+    if (byId('onecWzLogin')) byId('onecWzLogin').value = connectionSource.login || '';
+    var draftInfo = byId('onecWzDraft');
+    if (draftInfo) {
+      draftInfo.hidden = !config.draft;
+      draftInfo.textContent = !config.draft ? '' : config.draft.verified_at
+        ? t('draft_checked_switch', 'Черновик проверен. Нажмите «Переключить подключение».')
+        : t('draft_not_verified_ready', 'Нажмите «Сохранить и проверить».');
+    }
     if (byId('onecWzPassword')) byId('onecWzPassword').value = '';
     renderDraftCallout(config);
     var hookReady = !!(config.capabilities && config.capabilities.hook);
@@ -1144,15 +1168,18 @@
         var togglePause = el('button', { type: 'button', className: 'btn btn-sm crm-btn-secondary', text: t('pause', 'Приостановить') });
         togglePause.addEventListener('click', function () { toggleBinding(item, binding, false, togglePause); });
         actions.appendChild(togglePause);
+        var replace = el('button', { type: 'button', className: 'btn btn-sm crm-btn-secondary', text: t('change_uuid', 'Изменить сотрудника') });
+        replace.addEventListener('click', function () { openBindDialog(item); });
+        actions.appendChild(replace);
       } else if (binding.verified_at) {
         var toggleActivate = el('button', { type: 'button', className: 'btn btn-sm crm-btn-primary', text: t('activate', 'Активировать') });
         toggleActivate.addEventListener('click', function () { toggleBinding(item, binding, true, toggleActivate); });
         actions.appendChild(toggleActivate);
-        var changeVerified = el('button', { type: 'button', className: 'btn btn-sm crm-btn-secondary', text: t('change_uuid', 'Изменить UUID') });
+        var changeVerified = el('button', { type: 'button', className: 'btn btn-sm crm-btn-secondary', text: t('change_uuid', 'Изменить сотрудника') });
         changeVerified.addEventListener('click', function () { openBindDialog(item); });
         actions.appendChild(changeVerified);
       } else {
-        var confirmIdentity = el('button', { type: 'button', className: 'btn btn-sm crm-btn-primary', text: t('change_uuid', 'Изменить UUID') });
+        var confirmIdentity = el('button', { type: 'button', className: 'btn btn-sm crm-btn-primary', text: t('change_uuid', 'Изменить сотрудника') });
         confirmIdentity.addEventListener('click', function () { openBindDialog(item); });
         actions.appendChild(confirmIdentity);
       }
@@ -1239,7 +1266,8 @@
 
 
   function reloadAfterMutation() {
-    return Promise.all([loadConfig(), loadBindings(), loadHealth()]).then(function () { renderWizard(); });
+    resetTestSelection();
+    return Promise.all([loadConfig(), loadBindings(), loadHealth(), loadRecipients()]).then(function () { renderWizard(); });
   }
 
   function bindEmployeeLabel(item) {
@@ -1321,12 +1349,13 @@
           setBindSelectMessage(t('bind_list_unavailable', 'Список пользователей недоступен для этого подключения. Укажите UUID вручную.'));
           return;
         }
-        if (!items.length) {
+        var occupied = data.occupied || [];
+        if (!items.length && !occupied.length) {
           setBindSelectMessage(t('bind_list_empty', 'В линии 1С-Коннект нет доступных пользователей для привязки. Укажите UUID вручную.'));
           return;
         }
         clear(select);
-        select.appendChild(el('option', { value: '', text: t('bind_list_placeholder', 'Выберите пользователя из списка') }));
+        select.appendChild(el('option', { value: '', text: items.length ? t('bind_list_placeholder', 'Выберите пользователя из списка') : t('occupied_only', 'Все пользователи уже привязаны. Откройте список для просмотра.') }));
         items.forEach(function (item) {
           var label = item.display_name || item.login || item.connect_user_id;
           var extra = [];
@@ -1335,6 +1364,14 @@
           if (extra.length) label += ' — ' + extra.join(' · ');
           select.appendChild(el('option', { value: item.connect_user_id, text: label }));
         });
+        occupied.forEach(function (entry) {
+          var owner = entry.employee || '—';
+          var status = entry.active ? t('state_active', 'Активна') : t('state_paused', 'Приостановлена');
+          var option = el('option', { text: entry.display_name + ' → ' + owner + ' (' + status + ')', value: '' });
+          option.disabled = true;
+          select.appendChild(option);
+        });
+        if (!items.length && occupied.length) bindNote(t('occupied_help', 'Даже приостановленная привязка занимает пользователя. Найдите сотрудника в таблице и измените его привязку.'), 'warn');
         select.disabled = false;
       })
       .catch(function () {
@@ -1401,25 +1438,12 @@
     showBindLookup(true);
     ['onecBindActivate', 'onecBindRetry', 'onecBindDone'].forEach(function (id) { var b = byId(id); if (b) b.hidden = true; });
     var binding = state.bindDialog.binding;
-    if (binding && binding.active) {
-      showBindLookup(false);
+    if (binding && binding.verified_at && !candidate) {
       renderBindSummary([
         { label: t('bind_crm_employee', 'Сотрудник CRM'), value: bindEmployeeLabel(item) },
-        { label: t('bind_1c_user', 'Пользователь 1С-Коннект'), value: binding.connect_user_id },
-        { label: t('col_state', 'Состояние'), value: t('state_active', 'Активна'), kind: 'is-verified' }
+        { label: t('bind_1c_user', 'Пользователь 1С-Коннект'), value: binding.connect_user_id }
       ]);
-      bindNote(t('bind_already_active', 'Привязка уже активна. Чтобы изменить пользователя, сначала приостановите её.'), 'warn');
-      var doneBtn = byId('onecBindDone'); if (doneBtn) doneBtn.hidden = false;
-    } else if (binding && binding.verified_at && !(candidate && candidate.connect_user_id)) {
-      showBindLookup(false);
-      renderBindSummary([
-        { label: t('bind_crm_employee', 'Сотрудник CRM'), value: bindEmployeeLabel(item) },
-        { label: t('bind_1c_user', 'Пользователь 1С-Коннект'), value: binding.connect_user_id },
-        { label: t('bind_check_status', 'Проверка личности'), value: t('bind_verified', 'Личность подтверждена'), kind: 'is-verified' }
-      ]);
-      bindNote(t('bind_paused_ready', 'Привязка приостановлена, личность подтверждена. Активируйте привязку, чтобы включить уведомления и команды, или замените UUID.'), '');
-      var act = byId('onecBindActivate'); if (act) act.hidden = false;
-      var retry = byId('onecBindRetry'); if (retry) { retry.hidden = false; retry.textContent = t('bind_replace_uuid', 'Заменить UUID'); }
+      bindNote(t('replace_help', 'Выберите нового пользователя. Прежняя привязка сохранится до успешной проверки.'), '');
     } else if (candidate && candidate.connect_user_id) {
       renderBindCandidate(candidate);
       if (binding) bindNote(t('bind_replace_hint', 'Текущая приостановленная привязка будет заменена на новую пару после проверки.'), '');
@@ -1431,7 +1455,7 @@
     document.body.classList.add('onec-modal-open');
     var lookup = byId('onecBindLookup');
     if (lookup && !lookup.hidden) loadBindCandidates();
-    var focusTarget = candidate && candidate.connect_user_id ? byId('onecBindCandidateConfirm') : (binding && binding.verified_at ? byId('onecBindActivate') : byId('onecBindSuggest'));
+    var focusTarget = candidate && candidate.connect_user_id ? byId('onecBindCandidateConfirm') : byId('onecBindUserSelect');
     if (focusTarget && typeof focusTarget.focus === 'function') setTimeout(function () { focusTarget.focus(); }, 30);
   }
   function closeBindDialog() {
@@ -1500,12 +1524,22 @@
     var dialog = state.bindDialog;
     if (!dialog || !dialog.item) return;
     var existing = dialog.binding;
+    if (existing && (existing.verified_at || existing.active)) {
+      if (String(existing.connect_user_id).toLowerCase() === String(connectId).toLowerCase()) {
+        bindNote(t('same_person', 'Это текущий пользователь. Выберите другого.'), 'warn');
+        return;
+      }
+      if (!window.confirm(t('replace_confirm', 'Изменить привязку сотрудника {employee} на {user}? Ожидающие сообщения будут отменены, личный проект сброшен. После проверки активируйте новую привязку.', {
+        employee: bindEmployeeLabel(dialog.item), user: ((candidate && candidate.display_name) || '') + ' ' + connectId
+      }))) return;
+    }
     if (button) button.disabled = true;
     bindNote(t('bind_checking', 'Проверяю и сохраняю привязку…'), '');
     var request;
     if (existing && existing.public_id) {
       request = api('bindings/' + encodeURIComponent(existing.public_id), { method: 'PATCH', body: {
         connect_user_id: connectId,
+        active: false,
         revision: existing.revision,
         request_id: uuid()
       } });
@@ -1541,7 +1575,7 @@
       var done = byId('onecBindDone');
       if (verified) {
         if (activate) activate.hidden = !!binding.active;
-        if (retry) { retry.hidden = !!binding.active; retry.textContent = t('bind_replace_uuid', 'Заменить UUID'); }
+        if (retry) { retry.hidden = !!binding.active; retry.textContent = t('bind_replace_uuid', 'Изменить сотрудника'); }
         if (done) done.hidden = !binding.active;
         bindNote(binding.active
           ? t('bind_active_done', 'Привязка активна. Сотрудник будет получать уведомления и сможет создавать задачи из чата.')
@@ -2606,7 +2640,9 @@
         state.config = data.config || state.config;
         renderConfig();
         if (target === 'draft') {
-          if (checkOk) {
+          if (checkOk && noteId === 'onecWzNote') {
+            setNote(noteId, '', '');
+          } else if (checkOk) {
             setNote(noteId, t('draft_checked_switch', 'Черновик проверен. Действующее подключение не изменилось — нажмите «Переключить подключение», когда будете готовы.'), 'ok');
           } else {
             setNote(noteId, t('draft_check_failed_keep', 'Проверка черновика не пройдена. Действующее подключение продолжает работать без изменений.'), 'error');
@@ -2707,15 +2743,17 @@
       .finally(function () { button.disabled = !meta.canManage || state.sectionDirty.config; });
   }
 
-  function applyDraft() {
+  function applyDraft(event) {
+    var wizard = event && event.currentTarget && event.currentTarget.id === 'onecWzApplyDraft';
+    var noteId = wizard ? 'onecWzNote' : 'onecConfigNote';
     if (!state.config || !state.config.draft || state.busy) return;
     if (state.sectionDirty.config) {
-      setNote('onecConfigNote', t('draft_save_before_apply', 'Сначала сохраните и проверьте изменения черновика.'), 'warn');
+      setNote(noteId, t('draft_save_before_apply', 'Сначала сохраните и проверьте изменения черновика.'), 'warn');
       return;
     }
     var draft = state.config.draft;
     if (!draft.verified_at) {
-      setNote('onecConfigNote', t('draft_not_verified_ready', 'Черновик ещё не проверен. Нажмите «Сохранить и проверить».'), 'warn');
+      setNote(noteId, t('draft_not_verified_ready', 'Черновик ещё не проверен. Нажмите «Сохранить и проверить».'), 'warn');
       return;
     }
     var menuActive = !!(state.config.menu && state.config.menu.subscription_state === 'active');
@@ -2725,7 +2763,7 @@
     if (!window.confirm(confirmText)) return;
     state.busy = true;
     updateSaveButtons();
-    setNote('onecConfigNote', t('apply_draft_running', 'Переключаю подключение…'), '');
+    setNote(noteId, t('apply_draft_running', 'Переключаю подключение…'), '');
     api('config/apply', { method: 'POST', body: { revision: draft.pending_revision, request_id: uuid() } })
       .then(function (response) {
         var data = response.data || {};
@@ -2735,18 +2773,22 @@
         markDirty(false);
         return loadConfig().then(function () {
           renderChecks([], 'onecChecks');
+          renderChecks([], 'onecWzChecks');
+          resetTestSelection();
+          state.wizardTestConfirmed = false;
+          state.health = null;
           if (warning) {
-            setNote('onecConfigNote', warning, 'warn');
+            setNote(noteId, warning, 'warn');
           } else if (menuWasEnabled) {
-            setNote('onecConfigNote', t('draft_applied_menu_off', 'Подключение переключено. Меню отключено — подключите его заново на вкладке «Меню». Отправьте и подтвердите тест, затем включите уведомления.'), 'ok');
+            setNote(noteId, t('draft_applied_menu_off', 'Подключение переключено. Меню отключено — подключите его заново на вкладке «Меню». Отправьте и подтвердите тест, затем включите уведомления.'), 'ok');
           } else {
-            setNote('onecConfigNote', t('draft_applied', 'Подключение переключено. Отправьте и подтвердите тест, затем включите уведомления.'), 'ok');
+            setNote(noteId, t('draft_applied', 'Подключение переключено. Отправьте и подтвердите тест, затем включите уведомления.'), 'ok');
           }
           return loadHealth();
         });
       })
       .catch(function (error) {
-        setNote('onecConfigNote', errorMessage(error), 'error');
+        setNote(noteId, errorMessage(error), 'error');
         if (Number(error && error.status) === 409) loadConfig();
       })
       .finally(function () { state.busy = false; updateSaveButtons(); });
@@ -2821,36 +2863,86 @@
       .finally(function () { button.disabled = !meta.canManage; });
   }
 
-  function sendTest() {
-    if (!state.config || state.busy) return;
-    state.busy = true;
-    fetchActiveBindings().then(function (active) {
-      if (!active.length) {
-        state.busy = false;
-        setNote('onecNotifyNote', t('activate_binding_first', 'Сначала активируйте привязку сотрудника.'), 'error');
-        return;
-      }
-      var item = active[0];
-      if (!window.confirm(t('test_confirm_recipient', 'Отправить «Тест связи TropaTT» сотруднику {name} в 1С-Коннект? Сообщение будет реально отправлено без открытия обращения.', { name: item.display_name || item.login }))) {
-        state.busy = false;
-        return;
-      }
-      return api('test', { method: 'POST', body: { revision: state.config.revision, binding_id: item.binding.public_id, request_id: uuid() } })
-        .then(function (response) {
-          state.busy = false;
-          setNote('onecNotifyNote', t('test_sent', 'Тест отправлен. Откройте 1С-Коннект и подтвердите получение.'), 'ok');
-          window.__onecTestId = response.data.test_id;
-          var confirmButton = byId('onecConfirmTest');
-          if (!confirmButton) {
-            confirmButton = el('button', { type: 'button', className: 'btn crm-btn-secondary', id: 'onecConfirmTest', text: t('got_test', 'Я получил тест') });
-            byId('onecNotifySection').querySelector('.onec-actions').appendChild(confirmButton);
-            confirmButton.addEventListener('click', confirmTest);
-          }
-          confirmButton.hidden = false;
-          return loadHealth();
-        })
-        .catch(function (error) { state.busy = false; setNote('onecNotifyNote', errorMessage(error), 'error'); });
+  function resetTestSelection() {
+    window.__onecWzTestId = window.__onecTestId = null;
+    ['onecWzConfirmTest', 'onecConfirmTest'].forEach(function (id) {
+      if (byId(id)) byId(id).hidden = true;
     });
+  }
+
+  function loadRecipients() {
+    var selects = [byId('onecWzRecipient'), byId('onecNotifyRecipient')].filter(Boolean);
+    if (!meta.canManage || !selects.length) return;
+    var generation = state.recipientGeneration = (state.recipientGeneration || 0) + 1;
+    selects.forEach(function (select) { select.disabled = true; });
+    var recipients = new Map();
+    function readPage(page) {
+      return api('bindings', { query: { q: '', state: 'active', page: page, limit: 50 } }).then(function (response) {
+        if (generation !== state.recipientGeneration) return;
+        var data = response.data || {};
+        var rows = data.items || [];
+        rows.forEach(function (item) {
+          if (item.binding && item.binding.active) recipients.set(item.binding.public_id, item);
+        });
+        if (rows.length && page * (data.limit || 50) < data.total) return readPage(page + 1);
+        state.recipients = recipients;
+        selects.forEach(function (select) {
+          var previous = select.value;
+          clear(select);
+          select.appendChild(el('option', { value: '', text: recipients.size ? t('test_recipient_label', 'Получатель теста') : t('activate_binding_first', 'Сначала активируйте привязку сотрудника.') }));
+          recipients.forEach(function (item, id) {
+            var label = bindEmployeeLabel(item);
+            if (item.login && label !== item.login) label += ' (' + item.login + ')';
+            select.appendChild(el('option', { value: id, text: label }));
+          });
+          if (recipients.has(previous)) select.value = previous;
+          else if (recipients.size === 1 && !previous) select.selectedIndex = 1;
+          select.disabled = !recipients.size;
+        });
+      });
+    }
+    return readPage(1).catch(function (error) {
+      if (generation !== state.recipientGeneration) return;
+      selects.forEach(function (select) {
+        clear(select);
+        select.appendChild(el('option', { value: '', text: errorMessage(error) }));
+      });
+    });
+  }
+
+  function sendTest(wizard) {
+    if (!state.config || state.busy) return;
+    if (wizard && (state.config.draft || state.sectionDirty.config)) {
+      setWizardStep(1);
+      return;
+    }
+    var select = byId(wizard ? 'onecWzRecipient' : 'onecNotifyRecipient');
+    var note = wizard ? 'onecWzTestNote' : 'onecNotifyNote';
+    var item = state.recipients && state.recipients.get(select.value);
+    if (!item || select.disabled) {
+      setNote(note, t('choose_recipient', 'Выберите активного получателя теста.'), 'warn');
+      return;
+    }
+    var name = select.options[select.selectedIndex].text + ' → ' + item.binding.connect_user_id;
+    if (!window.confirm(t('test_confirm_recipient', 'Отправить тест сотруднику {name}?', { name: name }))) return;
+    state.busy = true;
+    select.disabled = true;
+    resetTestSelection();
+    var body = { revision: state.config.revision, binding_id: item.binding.public_id, binding_revision: item.binding.revision, request_id: uuid() };
+    return api('test', { method: 'POST', body: body })
+      .then(function (response) {
+        var testId = response.data.test_id;
+        if (wizard) window.__onecWzTestId = testId;
+        else window.__onecTestId = testId;
+        byId(wizard ? 'onecWzConfirmTest' : 'onecConfirmTest').hidden = false;
+        setNote(note, t('test_sent', 'Тест отправлен. Откройте 1С-Коннект и подтвердите получение.'), 'ok');
+        return loadHealth();
+      })
+      .catch(function (error) {
+        setNote(note, errorMessage(error), 'error');
+        if (Number(error.status) === 409) return loadRecipients();
+      })
+      .finally(function () { state.busy = false; select.disabled = !meta.canManage || select.options.length < 2; });
   }
 
   function confirmTest() {
@@ -3122,7 +3214,7 @@
 
   function wizardSuggestedStep() {
     var config = state.config || {};
-    if (!config.profile_id || !config.verified_at) return 1;
+    if (config.draft || !config.profile_id || !config.verified_at) return 1;
     if (wizardActiveCount() === 0) return 2;
     if (!config.active) {
       var confirmed = state.health && state.health.notifications && state.health.notifications.last_test_confirmed_at;
@@ -3186,13 +3278,6 @@
     var next = byId('onecWzNext');
     if (prev) prev.disabled = state.wizardStep <= 1;
     if (next) next.disabled = state.wizardStep >= 5;
-    var testSummary = byId('onecWzTestSummary');
-    if (testSummary) {
-      var active = activeBindingsList();
-      testSummary.textContent = active.length
-        ? t('wizard_test_target', 'Тест будет отправлен: {name}', { name: active[0].display_name || active[0].login || active[0].binding.connect_user_id })
-        : t('activate_binding_first', 'Сначала активируйте привязку сотрудника.');
-    }
     var bindProgress = byId('onecWzBindProgress');
     if (bindProgress) {
       var activeCount = wizardActiveCount();
@@ -3209,7 +3294,7 @@
       var totalEmp = state.bindings ? (state.bindings.total || loaded.length) : 0;
       empSummary.classList.toggle('is-ok', activeLoaded > 0);
       empSummary.textContent = totalEmp > 0
-        ? t('employees_summary_value', 'Всего сотрудников: {total}. Активных привязок на этой странице: {active}. Нажмите «Привязать сотрудника» или «Изменить UUID» в строке сотрудника.', { total: totalEmp, active: activeLoaded })
+        ? t('employees_summary_value', 'Всего сотрудников: {total}. Активных привязок на этой странице: {active}. Нажмите «Привязать сотрудника» или «Изменить сотрудника» в строке сотрудника.', { total: totalEmp, active: activeLoaded })
         : '';
     }
     var toggle = byId('onecWzToggleNotifications');
@@ -3222,8 +3307,15 @@
   }
 
   function setWizardStep(step) {
+    if (step > 1 && state.config && (state.config.draft || state.sectionDirty.config)) {
+      setNote('onecWzNote', state.sectionDirty.config || !state.config.draft.verified_at
+        ? t('draft_save_before_apply', 'Сначала сохраните и проверьте изменения.')
+        : t('draft_checked_switch', 'Нажмите «Переключить подключение».'), 'warn');
+      step = 1;
+    }
     state.wizardStep = Math.max(1, Math.min(5, Number(step) || 1));
     if (state.wizardStep === 2) loadBindings();
+    if (state.wizardStep === 3) loadRecipients();
     renderWizard();
   }
 
@@ -3243,6 +3335,16 @@
     return body;
   }
 
+  function syncWizardSelect(kind) {
+    var select = byId('onecWz' + kind + 'Select');
+    var value = byId('onecWz' + kind + 'Id').value.trim().toLowerCase();
+    if (!select) return;
+    select.selectedIndex = 0;
+    Array.prototype.forEach.call(select.options, function (option) {
+      if (option.value.toLowerCase() === value) option.selected = true;
+    });
+  }
+
   function populateWizardSelect(selectId, items, placeholder, labelFn, inputId) {
     var select = byId(selectId);
     var input = byId(inputId);
@@ -3257,13 +3359,17 @@
       select.appendChild(el('option', { value: item.value, text: labelFn(item) }));
     });
     select.hidden = items.length < 2;
-    if (items.length === 1) input.value = items[0].value;
+    if (items.length === 1 && !input.value) {
+      input.value = items[0].value;
+      markDirty(true);
+    }
+    if (items.length === 1 && input.value !== items[0].value) select.hidden = false;
     if (input.value) {
       var exists = Array.prototype.some.call(select.options, function (o) { return o.value === input.value; });
       select.value = exists ? input.value : '';
     }
     select.onchange = function () {
-      if (select.value) input.value = select.value;
+      input.value = select.value;
     };
   }
 
@@ -3321,36 +3427,7 @@
       if (next === 2) setNote('onecWzEmployeesNote', t('wizard_server_done', 'Сервер проверен. Привяжите сотрудника, чтобы продолжить.'), 'ok');
       setWizardStep(next);
     }).catch(function () {})
-      .finally(function () { state.busy = false; if (button) button.disabled = !meta.canManage; });
-  }
-
-  function wizardSendTest() {
-    if (!state.config || state.busy) return;
-    state.busy = true;
-    fetchActiveBindings().then(function (active) {
-      if (!active.length) {
-        state.busy = false;
-        setNote('onecWzTestNote', t('activate_binding_first', 'Сначала активируйте привязку сотрудника.'), 'error');
-        return;
-      }
-      if (!window.confirm(t('test_confirm_recipient', 'Отправить «Тест связи TropaTT» сотруднику {name} в 1С-Коннект? Сообщение будет реально отправлено без открытия обращения.', { name: active[0].display_name || active[0].login }))) {
-        state.busy = false;
-        return;
-      }
-      var button = byId('onecWzSendTest');
-      if (button) button.disabled = true;
-      return api('test', { method: 'POST', body: { revision: state.config.revision, binding_id: active[0].binding.public_id, request_id: uuid() } })
-        .then(function (response) {
-          state.busy = false;
-          window.__onecWzTestId = response.data && response.data.test_id;
-          setNote('onecWzTestNote', t('test_sent', 'Тест отправлен. Откройте 1С-Коннект и подтвердите получение.'), 'ok');
-          var confirm = byId('onecWzConfirmTest');
-          if (confirm) confirm.hidden = false;
-          return loadHealth();
-        })
-        .catch(function (error) { state.busy = false; setNote('onecWzTestNote', errorMessage(error), 'error'); })
-        .finally(function () { if (button) button.disabled = !meta.canManage; });
-    });
+      .finally(function () { state.busy = false; if (button) button.disabled = !meta.canManage; updateSaveButtons(); });
   }
 
   function wizardConfirmTest() {
@@ -3413,6 +3490,7 @@
         .then(function () { setNote('onecConfigNote', t('draft_deleted', 'Черновик удалён.'), 'ok'); return loadConfig(); })
         .catch(function (error) { setNote('onecConfigNote', errorMessage(error), 'error'); });
     });
+    if (byId('onecWzApplyDraft')) byId('onecWzApplyDraft').addEventListener('click', applyDraft);
     if (byId('onecApplyDraft')) byId('onecApplyDraft').addEventListener('click', applyDraft);
     ['onecProfile', 'onecLineId', 'onecAuthorId', 'onecLogin', 'onecPassword'].forEach(function (id) {
       byId(id).addEventListener('input', function () { markDirty(true); });
@@ -3432,6 +3510,8 @@
           var target = event.target;
           if (!target || !target.matches || !target.matches('input, select, textarea')) return;
           if (target.closest && target.closest('#onecReadOnlySummary')) return;
+          if (target.id === 'onecWzRecipient' || target.id === 'onecNotifyRecipient') return;
+          if (entry[0] === 'onecTabWizard' && !target.closest('[data-onec-wpanel="1"]')) return;
           markSection(entry[1], true);
         });
       });
@@ -3560,8 +3640,22 @@
     byId('onecPreviewReload').addEventListener('click', refreshPreview);
     if (byId('onecMenuPreviewReload')) byId('onecMenuPreviewReload').addEventListener('click', renderMenuPreview);
     var send = el('button', { type: 'button', className: 'btn crm-btn-secondary', text: t('send_test', 'Отправить тест') });
-    send.addEventListener('click', sendTest);
-    byId('onecNotifySection').querySelector('.onec-actions').appendChild(send);
+    send.addEventListener('click', function () { sendTest(false); });
+    var actions = byId('onecNotifySection').querySelector('.onec-actions');
+    var picker = el('select', { id: 'onecNotifyRecipient', className: 'form-select' });
+    picker.setAttribute('aria-label', t('test_recipient_label', 'Получатель теста'));
+    actions.appendChild(picker);
+    actions.appendChild(send);
+    var confirmButton = el('button', { type: 'button', className: 'btn crm-btn-secondary', id: 'onecConfirmTest', text: t('got_test', 'Я получил тест') });
+    confirmButton.hidden = true;
+    actions.appendChild(confirmButton);
+    confirmButton.addEventListener('click', confirmTest);
+    [picker, byId('onecWzRecipient')].forEach(function (select) {
+      if (select) select.addEventListener('change', function () {
+        resetTestSelection();
+        setNote(select === picker ? 'onecNotifyNote' : 'onecWzTestNote', '', '');
+      });
+    });
     if (meta.menuAvailable) {
       byId('onecSaveMenu').addEventListener('click', saveMenu);
       byId('onecEnableSubscription').addEventListener('click', function () { subscription('enable'); });
@@ -3624,9 +3718,13 @@
     });
     if (byId('onecProfileMakeCustom')) byId('onecProfileMakeCustom').addEventListener('click', function () { copySelectedProfileToCustom('main'); });
     if (byId('onecWzProfileMakeCustom')) byId('onecWzProfileMakeCustom').addEventListener('click', function () { copySelectedProfileToCustom('wizard'); });
+    ['Line', 'Author'].forEach(function (kind) {
+      var input = byId('onecWz' + kind + 'Id');
+      if (input) input.addEventListener('input', function () { syncWizardSelect(kind); });
+    });
     if (byId('onecWzDiscover')) byId('onecWzDiscover').addEventListener('click', wizardDiscover);
     if (byId('onecWzSaveCheck')) byId('onecWzSaveCheck').addEventListener('click', wizardSaveAndCheck);
-    if (byId('onecWzSendTest')) byId('onecWzSendTest').addEventListener('click', wizardSendTest);
+    if (byId('onecWzSendTest')) byId('onecWzSendTest').addEventListener('click', function () { sendTest(true); });
     if (byId('onecWzConfirmTest')) byId('onecWzConfirmTest').addEventListener('click', wizardConfirmTest);
     if (byId('onecWzSaveNotifications')) byId('onecWzSaveNotifications').addEventListener('click', wizardSaveNotifications);
     if (byId('onecWzToggleNotifications')) byId('onecWzToggleNotifications').addEventListener('click', wizardToggleNotifications);
@@ -3681,6 +3779,7 @@
     });
     if (focus !== false) target.focus({ preventScroll: true });
     onecSetHash(id);
+    if (id === 'onecTabNotifications' || (id === 'onecTabWizard' && state.wizardStep === 3)) loadRecipients();
     if (id === 'onecTabLogs' && byId('onecLogsBody')) loadLogs();
   }
 
@@ -3836,12 +3935,13 @@
       return Promise.allSettled([loadMenuOptions(), loadPersonalProject('new')]);
     }).then(function () {
       refreshPreview();
+      loadRecipients();
       renderWizard();
       var hash = String(window.location.hash || '').replace('#', '');
       if (!hash || !byId(hash) || !byId(hash).classList.contains('onec-pane')) {
         var cfg = state.config || {};
         var activeCount = wizardActiveCount();
-        if (!cfg.verified_at || activeCount === 0 || !cfg.active) {
+        if (cfg.draft || !cfg.verified_at || activeCount === 0 || !cfg.active) {
           state.wizardStep = wizardSuggestedStep();
           activateMainTab('onecTabWizard', false);
         } else {
