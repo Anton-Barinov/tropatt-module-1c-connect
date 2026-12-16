@@ -47,7 +47,7 @@ final class BindingRepository
         $offset = ($page - 1) * $limit;
         $stmt = $this->pdo->prepare("SELECT u.id, u.public_id, u.login, u.full_name, u.email,
                 b.public_id AS binding_public_id, b.connect_user_id, b.connect_label, b.active AS binding_active,
-                b.verified_at, b.revision AS binding_revision, b.user_public_id AS binding_user_public_id
+                b.verified_at, b.active_since, b.revision AS binding_revision, b.user_public_id AS binding_user_public_id
             FROM users u
             JOIN organization_memberships om ON om.user_id = u.id
             LEFT JOIN mod_crm_one_c_connect_user_bindings b ON b.user_id = u.id AND b.organization_id = :org_join
@@ -65,6 +65,7 @@ final class BindingRepository
                     'connect_label' => $row['connect_label'] !== null ? (string)$row['connect_label'] : null,
                     'active' => (bool)$row['binding_active'],
                     'verified_at' => $row['verified_at'],
+                    'active_since' => $row['active_since'] ?? null,
                     'revision' => (int)$row['binding_revision'],
                 ];
             }
@@ -83,6 +84,14 @@ final class BindingRepository
     {
         $stmt = $this->pdo->prepare('SELECT * FROM mod_crm_one_c_connect_user_bindings WHERE organization_id = :org AND public_id = :public LIMIT 1');
         $stmt->execute(['org' => $organizationId, 'public' => $publicId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function getById(int $organizationId, int $id): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM mod_crm_one_c_connect_user_bindings WHERE organization_id = :org AND id = :id LIMIT 1');
+        $stmt->execute(['org' => $organizationId, 'id' => $id]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ?: null;
     }

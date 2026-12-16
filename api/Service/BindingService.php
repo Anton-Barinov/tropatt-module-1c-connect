@@ -498,6 +498,7 @@ final class BindingService
             'connect_label' => $binding['connect_label'],
             'active' => (bool)$binding['active'],
             'verified_at' => $binding['verified_at'],
+            'active_since' => $binding['active_since'] ?? null,
             'revision' => (int)$binding['revision'],
             'user_public_id' => (string)$binding['user_public_id'],
         ];

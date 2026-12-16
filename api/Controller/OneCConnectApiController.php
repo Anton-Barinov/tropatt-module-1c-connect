@@ -1280,6 +1280,14 @@ final class OneCConnectApiController extends BaseController
             $commandsOut[$mode]['assignee']['assignee_public_id'] = $commandsOut[$mode]['assignee']['id'] ?? null;
         }
         $filesOut = is_array($files) ? array_merge($defaults['files'], $files) : $defaults['files'];
+        $verificationBindingPublicId = null;
+        $verificationBindingId = (int)($menu['verification_binding_id'] ?? 0);
+        if ($verificationBindingId > 0) {
+            $verificationBinding = $this->bindingRepository()->getById($this->organizationId(), $verificationBindingId);
+            if ($verificationBinding !== null) {
+                $verificationBindingPublicId = (string)$verificationBinding['public_id'];
+            }
+        }
         return [
             'handle' => (string)$menu['handle'],
             'callback_url' => $this->subscriptionService()->callbackUrl((string)$menu['handle'], $this->organizationId()),
@@ -1292,6 +1300,7 @@ final class OneCConnectApiController extends BaseController
             'file_types' => self::FILE_TYPES,
             'verification_deadline' => $menu['verification_deadline'],
             'test_replied_at' => $menu['test_replied_at'],
+            'verification_binding_public_id' => $verificationBindingPublicId,
         ];
     }
 

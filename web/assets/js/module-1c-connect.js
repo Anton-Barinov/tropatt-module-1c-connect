@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.2' };
+  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.3' };
   var BASE = '_module/crm.one-c-connect/';
   var state = {
     config: null,
@@ -2562,6 +2562,43 @@
     }
   }
 
+  function subscriptionBindingState(menu) {
+    var source = menu || (state.config && state.config.menu) || {};
+    return source.subscription_state || 'disabled';
+  }
+  function sortedActiveBindings(recipients) {
+    return Array.prototype.slice.call(recipients ? recipients.values() : []).sort(function (a, b) {
+      var sa = String((a.binding && a.binding.active_since) || '');
+      var sb = String((b.binding && b.binding.active_since) || '');
+      if (sa !== sb) return sa < sb ? 1 : -1;
+      return String(bindEmployeeLabel(a)).localeCompare(String(bindEmployeeLabel(b)));
+    });
+  }
+  function syncSubscriptionBindingControl(menu) {
+    var select = byId('onecSubscriptionBinding');
+    if (!select) return;
+    var stateName = subscriptionBindingState(menu);
+    var hasOptions = Array.prototype.some.call(select.options, function (option) { return !!option.value; });
+    var source = menu || (state.config && state.config.menu) || {};
+    if (stateName === 'verifying' && source.verification_binding_public_id) {
+      var found = false;
+      Array.prototype.forEach.call(select.options, function (option) {
+        if (option.value === source.verification_binding_public_id) found = true;
+      });
+      if (found) select.value = source.verification_binding_public_id;
+    }
+    select.disabled = !meta.canManage || !hasOptions || stateName !== 'disabled';
+    var hint = byId('onecSubscriptionBindingHint');
+    if (hint) {
+      if (stateName === 'verifying' || stateName === 'registering') {
+        hint.textContent = t('subscription_binding_verifying', 'Подписка ожидает подтверждения. Отправьте «1» в линию от сотрудника, выбранного для проверки. Если подтвердить должен другой сотрудник, нажмите «Отключить меню», выберите нужного и подключите снова.');
+      } else if (stateName === 'active') {
+        hint.textContent = t('subscription_binding_active_hint', 'Подписка активна. Чтобы сменить сотрудника для проверки, отключите меню и подключите его заново.');
+      } else {
+        hint.textContent = t('subscription_binding_hint', 'Сотрудник, который отправит «1» в линию для подтверждения подписки. По умолчанию выбран недавно активированный — можно выбрать другого.');
+      }
+    }
+  }
   function renderSubscription(menu) {
     var summary = byId('onecSubscriptionSummary');
     if (!summary) return;
@@ -2572,17 +2609,26 @@
       [t('menu_state_test_replied', 'Тестовый ответ получен'), menu.test_replied_at || '—'],
       [t('menu_state_deadline', 'Срок проверки'), menu.verification_deadline || '—']
     ];
+    if (stateName === 'verifying' && menu.verification_binding_public_id && state.recipients) {
+      var verificationItem = state.recipients.get(menu.verification_binding_public_id);
+      if (verificationItem) {
+        lines.push([t('menu_verification_binding', 'Ожидает ответа от'), bindEmployeeLabel(verificationItem)]);
+      }
+    }
     lines.forEach(function (row) {
       summary.appendChild(el('div', { className: 'onec-summary-row' }, [
         el('span', { className: 'text-muted', text: row[0] }),
         el('strong', { text: row[1] })
       ]));
     });
+    syncSubscriptionBindingControl(menu);
+    var bindingSelect = byId('onecSubscriptionBinding');
+    var hasBindingOptions = !!(bindingSelect && Array.prototype.some.call(bindingSelect.options, function (option) { return !!option.value; }));
     var enable = byId('onecEnableSubscription');
     var confirm = byId('onecConfirmSubscription');
     var disable = byId('onecDisableSubscription');
     var rotate = byId('onecRotateSubscription');
-    if (enable) enable.disabled = !meta.canManage || stateName !== 'disabled';
+    if (enable) enable.disabled = !meta.canManage || stateName !== 'disabled' || !bindingSelect || !hasBindingOptions;
     if (confirm) confirm.hidden = stateName !== 'verifying';
     if (disable) disable.disabled = !meta.canManage || stateName === 'disabled';
     if (rotate) rotate.disabled = !meta.canManage || stateName !== 'active';
@@ -2992,10 +3038,11 @@
   }
 
   function loadRecipients() {
-    var selects = [byId('onecWzRecipient'), byId('onecNotifyRecipient')].filter(Boolean);
-    if (!meta.canManage || !selects.length) return;
+    var recipientSelects = [byId('onecWzRecipient'), byId('onecNotifyRecipient')].filter(Boolean);
+    var subscriptionSelect = byId('onecSubscriptionBinding');
+    if (!meta.canManage || (!recipientSelects.length && !subscriptionSelect)) return Promise.resolve();
     var generation = state.recipientGeneration = (state.recipientGeneration || 0) + 1;
-    selects.forEach(function (select) { select.disabled = true; });
+    recipientSelects.concat(subscriptionSelect ? [subscriptionSelect] : []).forEach(function (select) { select.disabled = true; });
     var recipients = new Map();
     function readPage(page) {
       return api('bindings', { query: { q: '', state: 'active', page: page, limit: 50 } }).then(function (response) {
@@ -3007,27 +3054,58 @@
         });
         if (rows.length && page * (data.limit || 50) < data.total) return readPage(page + 1);
         state.recipients = recipients;
-        selects.forEach(function (select) {
+        var ordered = sortedActiveBindings(recipients);
+        recipientSelects.forEach(function (select) {
           var previous = select.value;
           clear(select);
-          select.appendChild(el('option', { value: '', text: recipients.size ? t('test_recipient_label', 'Получатель теста') : t('activate_binding_first', 'Сначала активируйте привязку сотрудника.') }));
-          recipients.forEach(function (item, id) {
+          select.appendChild(el('option', { value: '', text: ordered.length ? t('test_recipient_label', 'Получатель теста') : t('activate_binding_first', 'Сначала активируйте привязку сотрудника.') }));
+          ordered.forEach(function (item) {
             var label = bindEmployeeLabel(item);
             if (item.login && label !== item.login) label += ' (' + item.login + ')';
-            select.appendChild(el('option', { value: id, text: label }));
+            select.appendChild(el('option', { value: item.binding.public_id, text: label }));
           });
-          if (recipients.has(previous)) select.value = previous;
-          else if (recipients.size === 1 && !previous) select.selectedIndex = 1;
-          select.disabled = !recipients.size;
+          if (Array.prototype.some.call(select.options, function (option) { return option.value === previous; })) select.value = previous;
+          else if (ordered.length === 1) select.selectedIndex = 1;
+          select.disabled = !ordered.length;
         });
+        if (subscriptionSelect) {
+          var previousSub = subscriptionSelect.value;
+          clear(subscriptionSelect);
+          if (!ordered.length) {
+            subscriptionSelect.appendChild(el('option', { value: '', text: t('activate_binding_first', 'Сначала активируйте привязку сотрудника.') }));
+          } else {
+            var hasOption = function (value) {
+              return !!value && Array.prototype.some.call(subscriptionSelect.options, function (option) { return option.value === value; });
+            };
+            subscriptionSelect.appendChild(el('option', { value: '', text: t('subscription_binding_placeholder', 'Выберите сотрудника для проверки меню') }));
+            ordered.forEach(function (item) {
+              var label = bindEmployeeLabel(item);
+              if (item.login && label !== item.login) label += ' (' + item.login + ')';
+              subscriptionSelect.appendChild(el('option', { value: item.binding.public_id, text: label }));
+            });
+            var subMenu = (state.config && state.config.menu) || {};
+            var verificationId = String(subMenu.verification_binding_public_id || '');
+            if ((subMenu.subscription_state === 'verifying' || subMenu.subscription_state === 'registering') && hasOption(verificationId)) subscriptionSelect.value = verificationId;
+            else if (hasOption(previousSub)) subscriptionSelect.value = previousSub;
+            else if (hasOption(verificationId)) subscriptionSelect.value = verificationId;
+            else subscriptionSelect.value = ordered[0].binding.public_id;
+          }
+        }
+        if (state.config && state.config.menu) renderSubscription(state.config.menu);
+        else syncSubscriptionBindingControl();
       });
     }
     return readPage(1).catch(function (error) {
       if (generation !== state.recipientGeneration) return;
-      selects.forEach(function (select) {
+      recipientSelects.forEach(function (select) {
         clear(select);
         select.appendChild(el('option', { value: '', text: errorMessage(error) }));
       });
+      if (subscriptionSelect) {
+        clear(subscriptionSelect);
+        subscriptionSelect.appendChild(el('option', { value: '', text: errorMessage(error) }));
+      }
+      syncSubscriptionBindingControl();
     });
   }
 
@@ -3152,12 +3230,21 @@
     }
     if (action === 'enable') {
       state.busy = true;
-      fetchActiveBindings().then(function (active) {
+      loadRecipients().then(function () {
         state.busy = false;
-        if (!active.length) { setNote('onecMenuNote', t('activate_binding_first', 'Сначала активируйте привязку сотрудника.'), 'error'); return; }
-        body.binding_id = active[0].binding.public_id;
-        if (!window.confirm(t('menu_connect_confirm_recipient', 'Подключить меню для сотрудника {name}? Это зарегистрирует подписку на линию, повлияет на обработку новых обращений и позволит ему создавать задачи из чата от своего имени. Убедитесь, что линия тестовая.', { name: active[0].display_name || active[0].login }))) return;
+        var select = byId('onecSubscriptionBinding');
+        if (!select || select.disabled || !String(select.value || '')) {
+          setNote('onecMenuNote', t('subscription_binding_required', 'Выберите активного сотрудника для проверки меню.'), 'warn');
+          return;
+        }
+        var item = state.recipients && state.recipients.get(select.value);
+        var name = item ? bindEmployeeLabel(item) : (select.options[select.selectedIndex] ? select.options[select.selectedIndex].text : '');
+        body.binding_id = select.value;
+        if (!window.confirm(t('menu_connect_confirm_recipient', 'Подключить меню для сотрудника {name}? Это зарегистрирует подписку на линию, повлияет на обработку новых обращений и позволит ему создавать задачи из чата от своего имени. Убедитесь, что линия тестовая.', { name: name }))) return;
         proceed();
+      }).catch(function (error) {
+        state.busy = false;
+        setNote('onecMenuNote', errorMessage(error), 'error');
       });
       return;
     }
@@ -3324,12 +3411,6 @@
 
   function activeBindingsList() {
     return ((state.bindings && state.bindings.items) || []).filter(function (i) { return i.binding && i.binding.active; });
-  }
-
-  function fetchActiveBindings() {
-    return api('bindings', { query: { q: '', state: 'active', page: 1, limit: 50 } }).then(function (response) {
-      return ((response.data && response.data.items) || []).filter(function (i) { return i.binding && i.binding.active; });
-    }).catch(function () { return activeBindingsList(); });
   }
 
   function wizardActiveCount() {
@@ -3636,7 +3717,7 @@
           var target = event.target;
           if (!target || !target.matches || !target.matches('input, select, textarea')) return;
           if (target.closest && target.closest('#onecReadOnlySummary')) return;
-          if (target.id === 'onecWzRecipient' || target.id === 'onecNotifyRecipient') return;
+          if (target.id === 'onecWzRecipient' || target.id === 'onecNotifyRecipient' || target.id === 'onecSubscriptionBinding') return;
           if (entry[0] === 'onecTabWizard' && !target.closest('[data-onec-wpanel="1"]')) return;
           markSection(entry[1], true);
         });
@@ -3905,7 +3986,7 @@
     });
     if (focus !== false) target.focus({ preventScroll: true });
     onecSetHash(id);
-    if (id === 'onecTabNotifications' || (id === 'onecTabWizard' && state.wizardStep === 3)) loadRecipients();
+    if (id === 'onecTabNotifications' || id === 'onecTabMenu' || (id === 'onecTabWizard' && state.wizardStep === 3)) loadRecipients();
     if (id === 'onecTabDiagnostics') loadHealth();
     if (id === 'onecTabLogs' && byId('onecLogsBody')) loadLogs();
   }
@@ -3924,6 +4005,7 @@
       pane.classList.toggle('active', pane.id === paneId);
     });
     if (focus !== false) target.focus({ preventScroll: true });
+    if (paneId === 'onecMenuSubscriptionPane') loadRecipients();
   }
 
   function initOnecTabs() {
