@@ -6,7 +6,6 @@ namespace Module\Crm\OneCConnect\Service;
 use Api\System\Library\Container;
 use Api\System\Library\Connector\ConnectorCredentialStore;
 use Api\System\Library\Support\TaskStatusSemantics;
-use Module\Crm\OneCConnect\Config\ProfileRegistry;
 use Module\Crm\OneCConnect\Repository\BindingRepository;
 use Module\Crm\OneCConnect\Repository\ConfigRepository;
 use Module\Crm\OneCConnect\Repository\OutboxRepository;
@@ -510,7 +509,7 @@ final class DeliveryService
     /** @return array{processed:int,sent:int,retried:int,failed:int,suppressed:int} */
     public function sendBatch(int $organizationId, int $limit = 10): array
     {
-        $result = ['processed' => 0, 'sent' => 0, 'retried' => 0, 'failed' => 0, 'suppressed' => 0];
+        $result = ['processed' => 0, 'sent' => 0, 'retried' => 0, 'failed' => 0, 'suppressed' => 0, 'uncertain' => 0];
         $config = $this->configs->get($organizationId);
         if ($config === null || !(bool)$config['active']) {
             return $result;
@@ -598,7 +597,7 @@ final class DeliveryService
                         'outbox_id' => (int)$row['id'],
                         'reason' => $e->reasonCode,
                     ], $organizationId);
-                    $result['failed']++;
+                    $result['uncertain']++;
                 } else {
                     $this->outbox->markTerminal((int)$row['id'], $token, 'failed', $e->reasonCode);
                     $this->journal()->error('notify.failed', 'Уведомление не отправлено', [
@@ -648,7 +647,7 @@ final class DeliveryService
                     'outbox_id' => (int)$row['id'],
                     'reason' => 'timeout',
                 ], $organizationId);
-                $result['failed']++;
+                $result['uncertain']++;
                 continue;
             }
             if (!$response->isSuccess()) {
@@ -1348,16 +1347,14 @@ final class DeliveryService
                 return null;
             }
             $context = $this->taskContext($organizationId, $task, $actor);
-            $link = $this->taskLink((string)$payload['task_public_id']);
-            if ($link === null) {
-                return null;
-            }
+            $link = $this->taskLink((string)$payload['task_public_id'], $organizationId);
             $formatted = NotificationFormatter::formatTask(
                 $context,
                 (array)$settings['format'],
                 !empty($payload['previous']),
                 isset($payload['event_label']) ? (string)$payload['event_label'] : null,
-                $link
+                $link ?? '',
+                allowNoLink: $link === null
             );
             return $formatted['text'];
         }
@@ -1366,16 +1363,13 @@ final class DeliveryService
             if ($project === null) {
                 return null;
             }
-            $link = $this->projectLink((string)$payload['project_public_id']);
-            if ($link === null) {
-                return null;
-            }
+            $link = $this->projectLink((string)$payload['project_public_id'], $organizationId);
             $formatted = NotificationFormatter::formatProject([
                 'title' => (string)($project['title'] ?? ''),
                 'project_number' => $this->projectNumber($organizationId, $project),
                 'project_public_id' => (string)($project['public_id'] ?? ''),
-                'link' => $link,
-            ], (array)$settings['format'], (string)($payload['event_label'] ?? 'Проект изменён'), $link);
+                'link' => $link ?? '',
+            ], (array)$settings['format'], (string)($payload['event_label'] ?? 'Проект изменён'), $link ?? '', allowNoLink: $link === null);
             return $formatted['text'];
         }
         return null;
@@ -1453,31 +1447,22 @@ final class DeliveryService
         return (string)($project['public_id'] ?? '');
     }
 
-    public function taskLink(string $taskPublicId): ?string
+    public function taskLink(string $taskPublicId, int $organizationId = 0): ?string
     {
-        $base = $this->publicBase();
+        $base = (new PublicCrmUrl($this->pdo))->get($organizationId);
         if ($base === null) {
             return null;
         }
         return $base . '/web/index.php?route=task-detail&task_public_id=' . rawurlencode($taskPublicId);
     }
 
-    public function projectLink(string $projectPublicId): ?string
+    public function projectLink(string $projectPublicId, int $organizationId = 0): ?string
     {
-        $base = $this->publicBase();
+        $base = (new PublicCrmUrl($this->pdo))->get($organizationId);
         if ($base === null) {
             return null;
         }
         return $base . '/web/index.php?route=project-detail&project_public_id=' . rawurlencode($projectPublicId);
-    }
-
-    private function publicBase(): ?string
-    {
-        $base = rtrim(trim((string)(getenv('CRM_PUBLIC_URL') ?: '')), '/');
-        if ($base === '' || !ProfileRegistry::isAllowedHttpsOrigin($base)) {
-            return null;
-        }
-        return $base;
     }
 
     private function loadProject(int $organizationId, string $publicId): ?array

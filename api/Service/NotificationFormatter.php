@@ -27,7 +27,7 @@ final class NotificationFormatter
      * @param array<string,mixed> $format
      * @return array{text:string,lines:array<int,string>}
      */
-    public static function formatTask(array $task, array $format, bool $previousRecipient = false, ?string $eventLabel = null, ?string $link = null): array
+    public static function formatTask(array $task, array $format, bool $previousRecipient = false, ?string $eventLabel = null, ?string $link = null, bool $allowNoLink = false): array
     {
         $preset = (string)($format['preset'] ?? 'original');
         if (!in_array($preset, ['original', 'short', 'custom'], true)) {
@@ -51,8 +51,7 @@ final class NotificationFormatter
         $link = $link ?? (string)($task['link'] ?? '');
         $link = trim($link);
         $requiredTitle = trim((string)($task['title'] ?? ''));
-        if ($taskNumber === '' || $requiredTitle === '' || $link === ''
-            || !filter_var($link, FILTER_VALIDATE_URL)) {
+        if ($taskNumber === '' || $requiredTitle === '' || ($link === '' ? !$allowNoLink : !filter_var($link, FILTER_VALIDATE_URL))) {
             return ['text' => '', 'lines' => []];
         }
 
@@ -124,7 +123,7 @@ final class NotificationFormatter
             }
         }
 
-        // Required tail: a task number, a title and the CRM link.
+        // Always include the number and title. A link may be omitted only by an explicit caller.
         if (!self::hasLine($lines, 'task_number')) {
             $lines[] = ['task_number', $taskNumber];
         }
@@ -146,7 +145,7 @@ final class NotificationFormatter
      * @param array<string,mixed> $format
      * @return array{text:string,lines:array<int,string>}
      */
-    public static function formatProject(array $project, array $format, string $eventLabel, ?string $link = null): array
+    public static function formatProject(array $project, array $format, string $eventLabel, ?string $link = null, bool $allowNoLink = false): array
     {
         $number = self::numberLine(
             (string)($format['project_number'] ?? 'prefix'),
@@ -155,7 +154,7 @@ final class NotificationFormatter
         );
         $link = trim((string)($link ?? ($project['link'] ?? '')));
         $title = trim((string)($project['title'] ?? ''));
-        if ($number === '' || $title === '' || $link === '' || !filter_var($link, FILTER_VALIDATE_URL)) {
+        if ($number === '' || $title === '' || ($link === '' ? !$allowNoLink : !filter_var($link, FILTER_VALIDATE_URL))) {
             return ['text' => '', 'lines' => []];
         }
         $lines = [

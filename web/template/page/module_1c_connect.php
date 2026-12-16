@@ -2,7 +2,7 @@
 <?php $title = $t('module_1c_connect.title', '1С-Коннект'); ?>
 <?php $canManage = (bool)($can_manage ?? false); ?>
 <?php $menuAvailable = (bool)($menu_available ?? false); ?>
-<?php $moduleVersion = (string)($module_version ?? '1.2.1'); ?>
+<?php $moduleVersion = (string)($module_version ?? '1.2.2'); ?>
 <body data-page="module-1c-connect" data-protected="1"><div class="crm-app"><aside class="crm-sidebar"><div class="crm-brand"><span class="crm-brand-mark"></span> TropaTT</div><nav class="nav flex-column crm-nav"></nav></aside>
 <div class="crm-main-wrap"><header class="crm-topbar py-2"><div class="container-fluid"></div></header>
 <main class="crm-content crm-admin-page crm-module-page" id="onecPage" aria-busy="true">
@@ -56,6 +56,7 @@
         <div class="onec-wizard-panel" data-onec-wpanel="1">
           <h3 class="h6"><?= htmlspecialchars($t('module_1c_connect.wstep_server_title', 'Шаг 1. Сервер и доступы API'), ENT_QUOTES, 'UTF-8') ?></h3>
           <p class="small text-muted"><?= htmlspecialchars($t('module_1c_connect.wstep_server_hint', 'Выберите готовый профиль или настройте свой сервер, затем нажмите «Найти линии и специалистов» — мастер сам подставит доступные идентификаторы.'), ENT_QUOTES, 'UTF-8') ?></p>
+      <div id="onecWizardAddress"></div>
           <div class="onec-grid">
             <div class="onec-field onec-field-wide">
               <label class="form-label" for="onecWzProfile"><?= htmlspecialchars($t('module_1c_connect.profile', 'Профиль сервера'), ENT_QUOTES, 'UTF-8') ?></label>
@@ -193,6 +194,7 @@
     <section class="crm-card crm-section-card onec-section" id="onecConnectionSection" aria-labelledby="onecConnectionHead">
       <div class="crm-section-head"><h2 class="h6 mb-0" id="onecConnectionHead"><?= htmlspecialchars($t('module_1c_connect.connection', 'Подключение'), ENT_QUOTES, 'UTF-8') ?></h2><span class="onec-step-state" data-step="connection">—</span></div>
       <p class="onec-section-hint"><?= htmlspecialchars($t('module_1c_connect.connection_hint', 'Профиль сервера и доступы API. Пароль хранится зашифрованным и никогда не возвращается в браузер.'), ENT_QUOTES, 'UTF-8') ?></p>
+      <div id="onecConnectionAddress"></div>
       <form id="onecConfigForm" class="onec-form" autocomplete="off">
         <div class="onec-grid">
           <div class="onec-field onec-field-wide">
@@ -356,7 +358,7 @@
             </div>
             <fieldset class="onec-fieldset">
               <legend><?= htmlspecialchars($t('module_1c_connect.format_lines', 'Строки настраиваемого формата'), ENT_QUOTES, 'UTF-8') ?></legend>
-              <p class="small text-muted"><?= htmlspecialchars($t('module_1c_connect.format_lines_hint', 'Номер задачи, название и ссылка обязательны; ссылка всегда последняя. Порядок строк можно менять стрелками.'), ENT_QUOTES, 'UTF-8') ?></p>
+              <p class="small text-muted"><?= htmlspecialchars($t('module_1c_connect.format_lines_hint', 'Номер и название задачи обязательны. Ссылка появится в конце, если задан публичный адрес CRM. Порядок строк меняется стрелками.'), ENT_QUOTES, 'UTF-8') ?></p>
               <div class="onec-format-lines" id="onecFormatLines"></div>
             </fieldset>
             <fieldset class="onec-fieldset">
@@ -488,6 +490,7 @@
         <div class="onec-pane" id="onecMenuSubscriptionPane" role="tabpanel">
           <div class="onec-subscription-summary" id="onecSubscriptionSummary"></div>
           <div class="onec-field">
+      <div id="onecMenuAddress"></div>
             <label class="form-label" for="onecCallbackUrl"><?= htmlspecialchars($t('module_1c_connect.callback', 'Публичный адрес для 1С-Коннект'), ENT_QUOTES, 'UTF-8') ?></label>
             <div class="onec-copy"><input class="form-control onec-mono" id="onecCallbackUrl" readonly><button type="button" class="btn crm-btn-secondary" id="onecCopyCallback"><?= htmlspecialchars($t('module_1c_connect.copy', 'Копировать'), ENT_QUOTES, 'UTF-8') ?></button></div>
             <div class="form-text"><?= htmlspecialchars($t('module_1c_connect.subscription_hint', 'Подписка регистрируется только для вашей проверенной линии. Отключение сначала запрещает локальные действия, затем снимает hook.'), ENT_QUOTES, 'UTF-8') ?></div>
@@ -567,6 +570,7 @@
       <div class="onec-actions">
         <button type="button" class="btn crm-btn-secondary" id="onecRunJobs"<?= $canManage ? '' : ' disabled' ?>><?= htmlspecialchars($t('module_1c_connect.run_jobs', 'Обработать очередь'), ENT_QUOTES, 'UTF-8') ?></button>
       </div>
+      <div id="onecCronAdvice"></div>
       <p class="onec-note" id="onecDiagNote" role="status" aria-live="polite"></p>
     </section>
   </div>

@@ -11,6 +11,7 @@ use Module\Crm\OneCConnect\Controller\OneCConnectApiController;
 return [
     ['methods' => ['GET'], 'route' => '/config', 'controller' => OneCConnectApiController::class, 'action' => 'getConfig', 'auth' => true, 'workspace_required' => true, 'required_permissions' => ['settings.manage']],
     ['methods' => ['PUT'], 'route' => '/config', 'controller' => OneCConnectApiController::class, 'action' => 'saveConfig', 'auth' => true, 'workspace_required' => true, 'required_permissions' => ['settings.manage']],
+    ['methods' => ['PUT'], 'route' => '/public-url', 'controller' => OneCConnectApiController::class, 'action' => 'savePublicUrl', 'auth' => true, 'workspace_required' => true, 'required_permissions' => ['settings.manage']],
     ['methods' => ['POST'], 'route' => '/config/apply', 'controller' => OneCConnectApiController::class, 'action' => 'applyDraft', 'auth' => true, 'workspace_required' => true, 'required_permissions' => ['settings.manage']],
     ['methods' => ['DELETE'], 'route' => '/config/draft', 'controller' => OneCConnectApiController::class, 'action' => 'discardDraft', 'auth' => true, 'workspace_required' => true, 'required_permissions' => ['settings.manage']],
     ['methods' => ['POST'], 'route' => '/check', 'controller' => OneCConnectApiController::class, 'action' => 'check', 'auth' => true, 'workspace_required' => true, 'required_permissions' => ['settings.manage']],

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace Module\Crm\OneCConnect\Controller;
 
 use Api\Controller\Common\BaseController;
+use Module\Crm\OneCConnect\Service\PublicCrmUrl;
 use Api\System\Library\Connector\ConnectorCredentialStore;
 use Api\System\Library\Container;
 use Api\System\Library\Http\JsonResponse;
@@ -160,6 +161,41 @@ final class OneCConnectApiController extends BaseController
         $config['can_run_jobs'] = $this->canRunJobs();
         $config['request_id_required'] = true;
         return $this->success('ONEC_CONFIG', $this->t('common/messages.ok'), $config);
+    }
+
+    public function savePublicUrl(): JsonResponse
+    {
+        if (($guard = $this->guard()) !== null) {
+            return $guard;
+        }
+        if (!$this->canManage() || !$this->canRunJobs()) {
+            return $this->error('FORBIDDEN', $this->t('common/messages.forbidden'), 403);
+        }
+        $input = $this->bodyInput();
+        return $this->withRequest('PUT /public-url', $input, function () use ($input): JsonResponse {
+            $org = $this->organizationId();
+            $store = new PublicCrmUrl($this->pdo());
+            if (!is_string($input['url'] ?? null) || ($input['confirmed'] ?? null) !== true
+                || !is_string($input['previous'] ?? null)) {
+                return $this->configError('invalid_config');
+            }
+            $url = PublicCrmUrl::normalize($input['url']);
+            if ($input['url'] !== '' && !PublicCrmUrl::matchesInstallation(
+                $input['url'], (string)($this->request()->server['HTTP_ORIGIN'] ?? $this->request()->header('Origin')),
+                (string)($this->request()->server['HTTP_HOST'] ?? ''), (string)($this->request()->server['SCRIPT_NAME'] ?? '')
+            )) {
+                return $this->configError('public_url_invalid');
+            }
+            $menu = $this->menuRepository()->get($org);
+            if (($menu['subscription_state'] ?? 'disabled') !== 'disabled') {
+                return $this->configError('public_url_menu');
+            }
+            $previous = $input['previous'] === '' ? null : $input['previous'];
+            if (!$store->save($org, $url, $previous)) {
+                return $this->configError('revision_conflict');
+            }
+            return $this->success('ONEC_PUBLIC_URL_SAVED', $this->t('common/messages.ok'), ['url' => $url]);
+        });
     }
 
     public function saveConfig(): JsonResponse
@@ -403,11 +439,8 @@ final class OneCConnectApiController extends BaseController
         $format = is_array($input['format'] ?? null)
             ? array_replace_recursive(ConfigService::notificationDefaults()['format'], $input['format'])
             : ConfigService::notificationDefaults()['format'];
-        $base = rtrim(trim((string)(getenv('CRM_PUBLIC_URL') ?: '')), '/');
-        if ($base === '' || !\Module\Crm\OneCConnect\Config\ProfileRegistry::isAllowedHttpsOrigin($base)) {
-            $base = 'https://crm.example';
-        }
-        $link = $base . '/web/index.php?route=task-detail&task_public_id=tsk_EXAMPLE';
+        $base = (new PublicCrmUrl($this->pdo()))->get($this->organizationId());
+        $link = $base === null ? '' : $base . '/web/index.php?route=task-detail&task_public_id=tsk_EXAMPLE';
         $samples = [
             ['label' => 'client_and_project', 'client_title' => $this->mt('sample_client', 'ООО Пример'), 'client_visible' => true, 'project_title' => $this->mt('sample_project', 'Сервисное обслуживание'), 'project_number' => 'OPS', 'project_public_id' => 'prj_EXAMPLE', 'project_visible' => true],
             ['label' => 'client_only', 'client_title' => $this->mt('sample_client', 'ООО Пример'), 'client_visible' => true, 'project_title' => '', 'project_number' => '', 'project_visible' => false],
@@ -424,7 +457,7 @@ final class OneCConnectApiController extends BaseController
             ]);
             $out[] = [
                 'label' => $sample['label'],
-                'text' => NotificationFormatter::formatTask($task, $format, false, $this->mt('sample_event_task', 'Задача изменена'), $link)['text'],
+                'text' => NotificationFormatter::formatTask($task, $format, false, $this->mt('sample_event_task', 'Задача изменена'), $link, allowNoLink: $base === null)['text'],
             ];
         }
         $out[] = [
@@ -432,13 +465,13 @@ final class OneCConnectApiController extends BaseController
             'text' => NotificationFormatter::formatTask([
                 'task_key' => 'OPS-42', 'task_public_id' => 'tsk_EXAMPLE', 'title' => $this->mt('sample_task', 'Сверить акт'),
                 'client_title' => '', 'client_visible' => false, 'project_title' => '', 'project_visible' => false,
-            ], $format, true, $this->mt('sample_event_previous', 'Вы больше не исполнитель'), $link)['text'],
+            ], $format, true, $this->mt('sample_event_previous', 'Вы больше не исполнитель'), $link, allowNoLink: $base === null)['text'],
         ];
         $out[] = [
             'label' => 'project',
             'text' => NotificationFormatter::formatProject([
                 'title' => $this->mt('sample_project', 'Сервисное обслуживание'), 'project_number' => 'OPS', 'project_public_id' => 'prj_EXAMPLE',
-            ], $format, $this->mt('sample_event_project', 'Изменены сроки проекта'), str_replace('task-detail&task_public_id=tsk_EXAMPLE', 'project-detail&project_public_id=prj_EXAMPLE', $link))['text'],
+            ], $format, $this->mt('sample_event_project', 'Изменены сроки проекта'), str_replace('task-detail&task_public_id=tsk_EXAMPLE', 'project-detail&project_public_id=prj_EXAMPLE', $link), allowNoLink: $base === null)['text'],
         ];
         return $this->success('ONEC_NOTIFICATION_PREVIEW', $this->t('common/messages.ok'), ['samples' => $out]);
     }
@@ -835,7 +868,9 @@ final class OneCConnectApiController extends BaseController
             $this->menuRepository(),
             new DialogRepository($pdo)
         );
-        return $this->success('ONEC_HEALTH', $this->t('common/messages.ok'), $service->summarize($this->organizationId()));
+        $summary = $service->summarize($this->organizationId());
+        $summary['can_manage_url'] = $this->canManage() && $this->canRunJobs();
+        return $this->success('ONEC_HEALTH', $this->t('common/messages.ok'), $summary);
     }
 
     public function logs(): JsonResponse
@@ -899,7 +934,7 @@ final class OneCConnectApiController extends BaseController
         $input = $this->bodyInput();
         return $this->withRequest('POST /jobs/run', $input, function () use ($actor): JsonResponse {
             $result = $this->deliveryService()->run($this->organizationId(), 20);
-            $this->configRepository()->diagnose($this->organizationId(), 'cron', 'manual', 0);
+            $this->configRepository()->diagnose($this->organizationId(), 'manual', 'manual', 0);
             $this->logService()->info('jobs.manual', 'Ручной запуск обработки очереди', [
                 'actor_id' => (int)($actor['id'] ?? 0),
                 'processed' => (int)($result['delivery']['processed'] ?? 0),
@@ -907,6 +942,7 @@ final class OneCConnectApiController extends BaseController
                 'retried' => (int)($result['delivery']['retried'] ?? 0),
                 'failed' => (int)($result['delivery']['failed'] ?? 0),
                 'suppressed' => (int)($result['delivery']['suppressed'] ?? 0),
+                'uncertain' => (int)($result['delivery']['uncertain'] ?? 0),
                 'facts_transferred' => (int)($result['facts']['transferred'] ?? 0),
             ], $this->organizationId());
             return $this->success('ONEC_JOBS_RUN', $this->t('common/messages.ok'), $result);
@@ -1246,7 +1282,7 @@ final class OneCConnectApiController extends BaseController
         $filesOut = is_array($files) ? array_merge($defaults['files'], $files) : $defaults['files'];
         return [
             'handle' => (string)$menu['handle'],
-            'callback_url' => $this->subscriptionService()->callbackUrl((string)$menu['handle']),
+            'callback_url' => $this->subscriptionService()->callbackUrl((string)$menu['handle'], $this->organizationId()),
             'subscription_state' => (string)$menu['subscription_state'],
             'wait_minutes' => (int)$menu['wait_minutes'],
             'revision' => (int)$menu['revision'],

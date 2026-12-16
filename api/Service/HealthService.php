@@ -34,7 +34,22 @@ final class HealthService
         $inbox = $this->inbox->counts($organizationId);
         $bindingCount = $this->bindings->countActive($organizationId);
         $lastCheck = $this->configs->lastDiagnostic($organizationId, 'check');
-        $lastCron = $this->configs->lastDiagnostic($organizationId, 'cron');
+        // Before 1.2.2 manual runs were recorded under the cron operation too.
+        $stmt = $this->pdo->prepare("SELECT occurred_at, result_code FROM mod_crm_one_c_connect_diagnostics
+            WHERE organization_id = :org AND operation = 'cron' AND result_code <> 'manual' ORDER BY id DESC LIMIT 1");
+        $stmt->execute(['org' => $organizationId]);
+        $lastCron = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        $lastManual = $this->configs->lastDiagnostic($organizationId, 'manual');
+        $stmt = $this->pdo->prepare("SELECT reason, COUNT(*) AS n FROM mod_crm_one_c_connect_outbox
+            WHERE organization_id = :org AND state = 'suppressed' GROUP BY reason ORDER BY n DESC");
+        $stmt->execute(['org' => $organizationId]);
+        $reasons = $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
+        $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM module_event_journal
+            WHERE organization_id = :org AND module_name = :module AND state = 'pending'");
+        $stmt->execute(['org' => $organizationId, 'module' => ConfigService::MODULE]);
+        $pendingEvents = (int)$stmt->fetchColumn();
+        $cronStatus = $lastCron === null ? 'missing' : ($lastCron['result_code'] === 'error' ? 'error'
+            : (UtcTime::ts((string)$lastCron['occurred_at']) < time() - 300 ? 'stale' : 'ok'));
         $lastInbound = $this->inbox->lastInboundAt($organizationId);
         $lastReply = $this->configs->lastDiagnostic($organizationId, 'chat_reply');
         $lastSent = $this->outbox->lastSentAt($organizationId);
@@ -94,16 +109,14 @@ final class HealthService
         } elseif ($lastCronError) {
             $nextAction = 'check_cron';
             $lastError = 'cron_failed';
-        } elseif ($menuState === 'active' && $lastCron === null) {
+        } elseif (($notifications || $menuState === 'active') && $lastCron === null) {
             $nextAction = 'check_cron';
             $lastError = 'worker_missing';
         } elseif ($notifications && $lastSent === null && $lastTestConfirmed === null) {
             $nextAction = 'confirm_test';
-        } elseif ($lastCron !== null && \Module\Crm\OneCConnect\Service\UtcTime::ts((string)$lastCron['occurred_at']) < time() - 300 && ($notifications || $menuState === 'active')) {
+        } elseif ($cronStatus === 'stale' && ($notifications || $menuState === 'active')) {
             $nextAction = 'check_cron';
             $lastError = 'worker_stale';
-        } elseif ($notifications && $lastSent === null) {
-            $nextAction = 'confirm_test';
         }
 
         return [
@@ -145,6 +158,13 @@ final class HealthService
                 'after_seconds' => (int)$files['after_seconds'],
             ],
             'inbox' => $inbox,
+            'public_url' => (new PublicCrmUrl($this->pdo))->get($organizationId),
+            'public_url_locked' => PublicCrmUrl::environment() !== null,
+            'cron_status' => $cronStatus,
+            'last_manual_at' => $lastManual['occurred_at'] ?? null,
+            'pending_events' => $pendingEvents,
+            'suppressed_count' => (int)($outbox['suppressed'] ?? 0),
+            'suppressed_reasons' => $reasons,
             'pending_count' => $pending,
             'uncertain_count' => $uncertain,
             'failed_count' => $failed,

@@ -55,7 +55,7 @@ final class SubscriptionService
             return ['ok' => false, 'error' => 'binding_not_active'];
         }
         $menu = $this->menus->ensure($organizationId, ConfigService::menuDefaults());
-        $callbackUrl = $this->callbackUrl((string)$menu['handle']);
+        $callbackUrl = $this->callbackUrl((string)$menu['handle'], $organizationId);
         if ($callbackUrl === null) {
             $this->journal()->warning('subscription.enable_failed', 'Не удалось зарегистрировать подписку', [
                 'reason' => 'callback_url_missing',
@@ -198,7 +198,7 @@ final class SubscriptionService
         if ($client === null) {
             return ['ok' => false, 'error' => 'credentials_missing'];
         }
-        $callbackUrl = $this->callbackUrl((string)$menu['handle']);
+        $callbackUrl = $this->callbackUrl((string)$menu['handle'], $organizationId);
         if ($callbackUrl === null) {
             $this->restoreDigest($organizationId, $menu);
             return ['ok' => false, 'error' => 'callback_url_missing'];
@@ -240,10 +240,10 @@ final class SubscriptionService
         return ['ok' => true, 'state' => $state, 'checked_at' => gmdate('c')];
     }
 
-    public function callbackUrl(string $handle): ?string
+    public function callbackUrl(string $handle, int $organizationId = 0): ?string
     {
-        $base = rtrim(trim((string)(getenv('CRM_PUBLIC_URL') ?: '')), '/');
-        if ($base === '' || !ProfileRegistry::isAllowedHttpsOrigin($base)) {
+        $base = (new PublicCrmUrl($this->pdo))->get($organizationId);
+        if ($base === null) {
             return null;
         }
         return $base . '/api/index.php?route=' . rawurlencode('_module/crm.one-c-connect/webhook/' . $handle);

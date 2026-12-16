@@ -1035,7 +1035,7 @@ final class MenuService
                 $this->pdo->commit();
             }
             $readBack = $this->container->get('service.task')->get($taskPublicId, $actor);
-            $link = $readBack !== null ? $this->linkForTask($taskPublicId) : null;
+            $link = $readBack !== null ? $this->linkForTask($taskPublicId, $organizationId) : null;
             $prefix = $mode === 'finish' ? 'Работа записана' : 'Задача создана';
             $minutesNote = $minutes !== null && $minutes > 0 ? ' Учтено ' . $minutes . ' мин.' : '';
             if ($readBack === null) {
@@ -1656,10 +1656,10 @@ final class MenuService
         }
     }
 
-    private function linkForTask(string $taskPublicId): ?string
+    private function linkForTask(string $taskPublicId, int $organizationId): ?string
     {
-        $base = rtrim(trim((string)(getenv('CRM_PUBLIC_URL') ?: '')), '/');
-        if ($base === '' || !\Module\Crm\OneCConnect\Config\ProfileRegistry::isAllowedHttpsOrigin($base)) {
+        $base = (new PublicCrmUrl($this->pdo))->get($organizationId);
+        if ($base === null) {
             return null;
         }
         return $base . '/web/index.php?route=task-detail&task_public_id=' . rawurlencode($taskPublicId);

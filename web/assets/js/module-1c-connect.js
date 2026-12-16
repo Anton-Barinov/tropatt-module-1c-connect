@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.1' };
+  var meta = window.__onecModule || { canManage: false, menuAvailable: false, version: '1.2.2' };
   var BASE = '_module/crm.one-c-connect/';
   var state = {
     config: null,
@@ -155,6 +155,8 @@
     var raw = String(data.message || error.message || '');
     var code = String(data.code || error.code || '').toUpperCase();
     var reason = String((data.meta && data.meta.reason) || (error.meta && error.meta.reason) || '').toLowerCase();
+    if (reason === 'public_url_invalid') return t('url_invalid', 'Адрес не совпадает с публичным HTTPS-адресом установки. Откройте CRM по основному домену или укажите CRM_PUBLIC_URL в api/.env.');
+    if (reason === 'public_url_menu') return t('url_menu', 'Перед сменой адреса отключите меню в чате. После смены подключите его заново.');
     if (reason === 'delivery_failed' || code === 'DELIVERY_FAILED') {
       var http = Number((data.meta || {}).http_status || (error.meta || {}).http_status);
       var hint = t('delivery_check', 'Проверьте линию, специалиста-отправителя и привязку получателя. Подробности на вкладке «Журнал».');
@@ -322,7 +324,7 @@
       err_network: 'Не удалось связаться с CRM. Проверьте соединение и повторите действие.',
       err_project_not_found: 'Проект не найден или недоступен. Обновите список.',
       err_connection_not_verified: 'Сначала проверьте подключение.',
-      err_callback_url_missing: 'Не настроен публичный HTTPS-адрес CRM (CRM_PUBLIC_URL). Обратитесь к администратору установки.',
+      err_callback_url_missing: 'Подтвердите публичный адрес CRM на вкладке «Подключение». Для этого нужны права суперпользователя.',
       err_suggestion_invalid: 'Предложение по email устарело или изменилось. Повторите поиск или укажите UUID вручную.'
     };
     if (key) return t(key, fallbackTexts[key] || raw);
@@ -399,7 +401,7 @@
     var check = byId('onecCheckConfig');
     if (check) check.disabled = !manage || state.busy || state.sectionDirty.config;
     var jobs = byId('onecRunJobs');
-    if (jobs) jobs.hidden = !(manage && state.config && state.config.can_run_jobs);
+    if (jobs) jobs.hidden = !(manage && ((state.config && state.config.can_run_jobs) || (state.health && state.health.can_manage_url)));
     var draft = state.config && state.config.draft;
     var apply = byId('onecApplyDraft');
     if (apply) {
@@ -1765,12 +1767,125 @@
     return code ? (map[code] || t('error_unknown', 'Есть ошибка, подробности в журнале')) : '—';
   }
 
+  function installationUrl() {
+    var path = location.pathname.replace(/\/web(?:\/index\.php)?\/?$/i, '').replace(/\/index\.php$/i, '').replace(/\/$/, '');
+    if (location.protocol !== 'https:' || location.port || !/^[a-z0-9.-]+\.[a-z][a-z0-9-]*$/i.test(location.hostname)
+        || /\.local$/i.test(location.hostname) || !/^(?:\/[a-z0-9._-]+)*$/i.test(path)) return '';
+    return location.origin + path;
+  }
+
+  function saveInstallationUrl(url, previous) {
+    if (state.savingAddress) return;
+    var question = url ? t('url_confirm', 'Подтвердите адрес CRM для этой организации: {url}. Он будет использоваться в ссылках и для входящих сообщений. Продолжайте, только если адрес доступен извне.', {url: url})
+      : t('url_clear_confirm', 'Убрать адрес? Уведомления продолжат приходить без ссылок. Для меню понадобится снова подтвердить адрес.');
+    if (!window.confirm(question)) return;
+    state.savingAddress = true;
+    function notice(message, kind) {
+      ['onecWizardAddress', 'onecConnectionAddress', 'onecMenuAddress'].forEach(function (id) {
+        setNote(id + 'Note', message, kind);
+      });
+    }
+    api('public-url', { method: 'PUT', body: { url: url, previous: previous, confirmed: true, request_id: uuid() } })
+      .then(function () {
+        return Promise.all([loadHealth(), api('menu')]).then(function (results) {
+          var menu = results[1].data;
+          if (state.config && state.config.menu) state.config.menu.callback_url = menu.callback_url;
+          if (byId('onecCallbackUrl')) byId('onecCallbackUrl').value = menu.callback_url || '';
+          refreshPreview();
+          notice(t('url_saved', 'Настройка адреса сохранена.'), 'ok');
+        });
+      })
+      .catch(function (error) { notice(errorMessage(error), 'error'); })
+      .finally(function () { state.savingAddress = false; });
+  }
+
+  function cronStatus(data) {
+    if (data.cron_status === 'ok') return t('cron_ok', 'Автоматическая обработка работает');
+    return errorCodeLabel(data.cron_status === 'error' ? 'cron_failed' : (data.cron_status === 'stale' ? 'worker_stale' : 'worker_missing'));
+  }
+
+  function renderAddresses(data) {
+    var saved = data.public_url || '';
+    var proposed = installationUrl();
+    var locked = data.public_url_locked;
+    ['onecWizardAddress', 'onecConnectionAddress', 'onecMenuAddress'].forEach(function (id) {
+      var box = byId(id);
+      if (!box) return;
+      clear(box);
+      if (id === 'onecMenuAddress' && saved) return;
+      var panel = el('div', {className: 'onec-wizard-callout ' + (saved ? 'is-ok' : 'is-warn')});
+      panel.style.overflowWrap = 'anywhere';
+      panel.appendChild(el('strong', { text: t('url_title', 'Публичный адрес CRM') }));
+      if (saved) panel.appendChild(el('div', {text: saved}));
+      if (locked) panel.appendChild(el('div', {className: 'small', text: t('url_locked', 'Адрес задан в настройках сервера (CRM_PUBLIC_URL).')}));
+      if (!saved) panel.appendChild(el('div', {text: t('url_missing', 'Уведомления придут без ссылок. Для меню и ссылок подтвердите публичный адрес CRM.')}));
+      if (!locked && data.can_manage_url) {
+        if (proposed && proposed !== saved) {
+          panel.appendChild(el('div', {text: proposed}));
+          var use = el('button', { type: 'button', className: 'btn btn-sm crm-btn-primary mt-2', text: t('url_use', 'Подтвердить адрес CRM') });
+          use.addEventListener('click', function () { saveInstallationUrl(proposed, saved); });
+          panel.appendChild(use);
+        } else if (!proposed) {
+          panel.appendChild(el('div', {text: t('url_https', 'Откройте CRM по публичному адресу HTTPS с доменным именем или задайте CRM_PUBLIC_URL в api/.env.')}));
+        }
+        if (saved) {
+          var remove = el('button', {type: 'button', className: 'btn btn-sm crm-btn-secondary mt-2', text: t('url_clear', 'Убрать адрес')});
+          remove.addEventListener('click', function () { saveInstallationUrl('', saved); });
+          panel.appendChild(remove);
+        }
+      } else if (!saved) panel.appendChild(el('div', {text: t('url_root', 'Попросите суперпользователя открыть CRM по публичному HTTPS-адресу и подтвердить его на вкладке «Подключение».')}));
+      box.appendChild(panel);
+      box.appendChild(el('div', {id: id + 'Note', role: 'status'}));
+      if (id === 'onecWizardAddress' && data.cron_status !== 'ok') {
+        var diag = el('button', {type: 'button', className: 'btn btn-sm crm-btn-secondary mb-2 text-wrap', text: cronStatus(data) + ' · ' + t('diagnostics', 'Диагностика')});
+        diag.addEventListener('click', function () { activateMainTab('onecTabDiagnostics'); });
+        box.appendChild(diag);
+      }
+    });
+    var advice = byId('onecCronAdvice');
+    if (advice) {
+      advice.className = 'onec-wizard-callout is-warn';
+      advice.hidden = data.cron_status === 'ok';
+      advice.textContent = t('cron_help', 'В планировщике хостинга настройте запрос GET каждую минуту к {url}. В заголовке X-Cron-Key передайте значение CRON_SECRET_KEY из api/.env. Не публикуйте ключ. Через две минуты обновите диагностику. Ручной запуск обрабатывает текущие сообщения и не заменяет расписание.', {url: (proposed || saved || 'https://crm.example.com') + '/web/cron.php'});
+      advice.style.overflowWrap = 'anywhere';
+    }
+  }
+
+  function suppressionSummary(reasons) {
+    var labels = {
+      data_error: t('cancel_data', 'Не удалось сформировать сообщение'),
+      expired_24h: t('cancel_age', 'Прошло более суток'),
+      preference_disabled: t('cancel_prefs', 'Личные настройки'),
+      policy_disabled: t('cancel_policy', 'Настройки уведомлений'),
+      routing_changed: t('cancel_route', 'Изменилось подключение'),
+      connection_unverified: t('cancel_unverified', 'Подключение не проверено'),
+      binding_revoked: t('cancel_binding', 'Привязка отключена или изменена'),
+      assignment_changed: t('cancel_assignment', 'Сменился исполнитель'),
+      task_inaccessible: t('cancel_access', 'Нет доступа к задаче или проекту'),
+      role_changed: t('cancel_role', 'Изменилась роль'),
+      template_changed: t('cancel_template', 'Изменился шаблон'),
+      status_changed: t('cancel_status', 'Изменился статус'),
+      task_archived: t('cancel_archive', 'Объект в архиве'),
+      user_inactive: t('cancel_user', 'Сотрудник неактивен'),
+      comment_missing: t('cancel_comment', 'Комментарий удалён'),
+      project_reopened: t('cancel_reopened', 'Проект переоткрыт')
+    };
+    labels.binding_changed = labels.binding_revoked;
+    labels.assignee_changed = labels.assignment_changed;
+    labels.project_inaccessible = labels.task_inaccessible;
+    labels.project_archived = labels.task_archived;
+    return Object.keys(reasons).map(function (key) {
+      return (labels[key] || t('cancel_other', 'Другая причина, см. журнал')) + ' — ' + Number(reasons[key]);
+    }).join(' · ') || '—';
+  }
+
   function renderHealth() {
     var data = state.health;
     var list = byId('onecDiagList');
     if (!list) return;
     clear(list);
     if (!data) { list.appendChild(el('dt', { text: '—' })); list.appendChild(el('dd', { text: t('no_data', 'Нет данных') })); return; }
+    renderAddresses(data);
     var cats = (data.notifications && data.notifications.categories) || {};
     var inbox = data.inbox || {};
     var files = data.files || {};
@@ -1790,7 +1905,13 @@
       [t('diag_last_check', 'Последняя проверка'), data.last_checked_at || '—'],
       [t('diag_last_inbound', 'Последний вход'), data.last_inbound_at || '—'],
       [t('diag_last_reply', 'Последний ответ в чат'), data.last_chat_reply_at || '—'],
-      [t('diag_last_cycle', 'Последний цикл'), data.last_worker_at || '—'],
+      [t('url_title', 'Публичный адрес CRM'), data.public_url || t('url_missing_short', 'Не задан. Сообщения без ссылок.')],
+      [t('diag_events_pending', 'События CRM до обработки'), data.pending_events || 0],
+      [t('diag_cancelled', 'Отменённые уведомления'), data.suppressed_count || 0],
+      [t('diag_cancel_reasons', 'Причины отмены'), suppressionSummary(data.suppressed_reasons || {})],
+      [t('diag_cron', 'Автоматическая обработка (cron)'), cronStatus(data)],
+      [t('diag_auto_time', 'Последний цикл cron (UTC)'), data.last_worker_at || '—'],
+      [t('diag_manual_time', 'Ручной запуск (UTC)'), data.last_manual_at || '—'],
       [t('diag_files', 'Файлы'), files.enabled ? t('diag_on_files', 'включены') : (t('diag_off_files', 'недоступны') + (files.reason ? ' · ' + errorCodeLabel(files.reason) : ''))],
       [t('diag_last_error', 'Последняя ошибка'), errorCodeLabel(data.last_error_code)],
       [t('diag_next_action', 'Следующее действие'), nextActionLabel(data.next_action)]
@@ -3084,7 +3205,12 @@
     setNote('onecDiagNote', t('queue_processing', 'Обрабатываю очередь…'), '');
     api('jobs/run', { method: 'POST', body: { request_id: uuid() } })
       .then(function (response) {
-        setNote('onecDiagNote', t('queue_result', 'Обработано: {processed}, отправлено: {sent}', {processed: (response.data && response.data.delivery && response.data.delivery.processed) || 0, sent: (response.data && response.data.delivery && response.data.delivery.sent) || 0}), 'ok');
+        var result = response.data || {};
+        var batch = result.delivery || {};
+        setNote('onecDiagNote', t('queue_detail', 'Событий CRM обработано: {facts}. Сообщений обработано: {processed}, отправлено: {sent}, отменено: {cancelled}, отложено: {retry}, ошибок: {failed}, результат неизвестен: {uncertain}.', {
+          facts: (result.facts || {}).transferred || 0, processed: batch.processed || 0, sent: batch.sent || 0,
+          cancelled: batch.suppressed || 0, retry: batch.retried || 0, failed: batch.failed || 0, uncertain: batch.uncertain || 0
+        }), batch.failed || batch.suppressed || batch.uncertain || batch.retried ? 'warn' : 'ok');
         return loadHealth();
       })
       .catch(function (error) { setNote('onecDiagNote', errorMessage(error), 'error'); })
@@ -3780,6 +3906,7 @@
     if (focus !== false) target.focus({ preventScroll: true });
     onecSetHash(id);
     if (id === 'onecTabNotifications' || (id === 'onecTabWizard' && state.wizardStep === 3)) loadRecipients();
+    if (id === 'onecTabDiagnostics') loadHealth();
     if (id === 'onecTabLogs' && byId('onecLogsBody')) loadLogs();
   }
 
@@ -3882,7 +4009,13 @@
       [t('diag_last_check', 'Последняя проверка'), data.last_checked_at || '—'],
       [t('diag_last_inbound', 'Последний вход'), data.last_inbound_at || '—'],
       [t('diag_last_reply', 'Последний ответ в чат'), data.last_chat_reply_at || '—'],
-      [t('diag_last_cycle', 'Последний цикл'), data.last_worker_at || '—'],
+      [t('url_title', 'Публичный адрес CRM'), data.public_url || t('url_missing_short', 'Не задан. Сообщения без ссылок.')],
+      [t('diag_events_pending', 'События CRM до обработки'), data.pending_events || 0],
+      [t('diag_cancelled', 'Отменённые уведомления'), data.suppressed_count || 0],
+      [t('diag_cancel_reasons', 'Причины отмены'), suppressionSummary(data.suppressed_reasons || {})],
+      [t('diag_cron', 'Автоматическая обработка (cron)'), cronStatus(data)],
+      [t('diag_auto_time', 'Последний цикл cron (UTC)'), data.last_worker_at || '—'],
+      [t('diag_manual_time', 'Ручной запуск (UTC)'), data.last_manual_at || '—'],
       [t('diag_next_action', 'Следующее действие'), nextActionLabel(data.next_action)]
     ];
     rows.forEach(function (row) {
